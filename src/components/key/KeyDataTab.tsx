@@ -9,7 +9,7 @@ import { NO_AUTOCORRECT } from "../../lib/inputProps";
 import { type AppAction, actionTitle, detectPlatform, gridActionsForEvent } from "../../lib/keymap";
 import { KEY_TYPE_GLYPH, keyMatchPattern, quoteRedisKey } from "../../lib/redisCommands";
 import { buildKeyStatements, keyEditCapabilities, keyLoadCommand, withListIndexColumn } from "../../lib/redisKeyEditor";
-import { selectConnectionKind, useConnectionsStore } from "../../store/connectionsStore";
+import { selectConnectionKind, selectConnectionReadOnly, useConnectionsStore } from "../../store/connectionsStore";
 import { dbKey, useExplorerStore } from "../../store/explorerStore";
 import type { KeyDataTab as KeyDataTabModel } from "../../store/tabsStore";
 import { useTabsStore } from "../../store/tabsStore";
@@ -28,6 +28,7 @@ function selectStatement(database: string): ParamStatement {
 export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: boolean }) {
   const connect = useConnectionsStore((s) => s.connect);
   const kind = useConnectionsStore(selectConnectionKind(tab.connectionId));
+  const connectionReadOnly = useConnectionsStore(selectConnectionReadOnly(tab.connectionId));
   const closeTab = useTabsStore((s) => s.closeTab);
   const setTabDirty = useTabsStore((s) => s.setTabDirty);
 
@@ -44,6 +45,9 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
   const deleteTimerRef = useRef<number | undefined>(undefined);
 
   const capabilities = keyEditCapabilities(tab.keyType);
+  const editable = !connectionReadOnly && capabilities.cellEdit;
+  const canInsert = !connectionReadOnly && capabilities.canInsert;
+  const canDelete = !connectionReadOnly && capabilities.canDelete;
 
   useEffect(() => () => window.clearTimeout(deleteTimerRef.current), []);
 
@@ -117,7 +121,6 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
     setTtlInput(ttl !== null ? String(ttl) : "");
   }, [ttl]);
 
-  const editable = capabilities.cellEdit;
   const changeCount = tracker ? countChanges(tracker, tracker.rows.length, columns.length) : 0;
 
   useEffect(() => {
@@ -273,11 +276,11 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
           handleRevert();
           return true;
         case "addRow":
-          if (!capabilities.canInsert) return false;
+          if (!canInsert) return false;
           handleAddRow();
           return true;
         case "deleteRow":
-          if (!capabilities.canDelete || selectedRows.length === 0) return false;
+          if (!canDelete || selectedRows.length === 0) return false;
           handleToggleDeleteSelected();
           return true;
         case "refresh":
@@ -287,7 +290,17 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
           return false;
       }
     },
-    [tracker, handleSubmit, handleRevert, capabilities, handleAddRow, selectedRows, handleToggleDeleteSelected, reload],
+    [
+      tracker,
+      handleSubmit,
+      handleRevert,
+      canInsert,
+      canDelete,
+      handleAddRow,
+      selectedRows,
+      handleToggleDeleteSelected,
+      reload,
+    ],
   );
 
   // Native menu items and application-wide shortcuts target the active tab through the command bus.
@@ -319,9 +332,10 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
   );
 
   const readOnlyHint = useMemo(() => {
+    if (connectionReadOnly) return "Read-only connection";
     if (capabilities.cellEdit) return null;
     return `Editing is not supported for ${tab.keyType} keys`;
-  }, [capabilities.cellEdit, tab.keyType]);
+  }, [connectionReadOnly, capabilities.cellEdit, tab.keyType]);
 
   const isStringEditor =
     tab.keyType === "string" && columns.length === 1 && !columns[0].binary && !loading && rows.length === 1;
@@ -357,10 +371,10 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
           onChange={(e) => setTtlInput(e.target.value)}
         />
         <span className="muted">s</span>
-        <button type="button" onClick={() => void handleApplyTtl()}>
+        <button type="button" onClick={() => void handleApplyTtl()} disabled={connectionReadOnly}>
           Apply
         </button>
-        <button type="button" onClick={() => void handlePersist()} disabled={ttl === null}>
+        <button type="button" onClick={() => void handlePersist()} disabled={connectionReadOnly || ttl === null}>
           Persist
         </button>
         <div className="spacer" />
@@ -370,7 +384,7 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
           type="button"
           className="icon"
           onClick={handleAddRow}
-          disabled={!capabilities.canInsert}
+          disabled={!canInsert}
           title={actionTitle("addRow")}
         >
           +
@@ -379,7 +393,7 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
           type="button"
           className="icon"
           onClick={handleToggleDeleteSelected}
-          disabled={!capabilities.canDelete || selectedRows.length === 0}
+          disabled={!canDelete || selectedRows.length === 0}
           title={actionTitle("deleteRow", "Delete / restore row")}
         >
           −
@@ -396,12 +410,17 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
           type="button"
           className="primary"
           onClick={() => void handleSubmit()}
-          disabled={!tracker?.hasChanges}
+          disabled={connectionReadOnly || !tracker?.hasChanges}
           title={actionTitle("submitChanges")}
         >
           Submit
         </button>
-        <button type="button" className={confirmingDelete ? "danger" : ""} onClick={handleDeleteKeyClick}>
+        <button
+          type="button"
+          className={confirmingDelete ? "danger" : ""}
+          disabled={connectionReadOnly}
+          onClick={handleDeleteKeyClick}
+        >
           {confirmingDelete ? "Confirm delete" : "Delete key"}
         </button>
       </div>
@@ -421,6 +440,7 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
             </div>
             <textarea
               {...NO_AUTOCORRECT}
+              readOnly={!editable}
               value={stringValue}
               onChange={(e) => handleEditCell(0, 0, e.target.value)}
               onKeyDown={(e) => {

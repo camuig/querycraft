@@ -85,6 +85,8 @@ export interface ConnectionConfig {
   hasSshSecret: boolean;
   /** How much this connection may share with the AI assistant. */
   aiAccess: AiAccess;
+  /** Blocks mutating SQL/Redis statements and grid edits on this connection. */
+  readOnly: boolean;
 }
 
 /** What the frontend sends when saving/testing a connection. */
@@ -108,6 +110,8 @@ export interface ConnectionInput {
   sshSecret: string | null;
   /** How much this connection may share with the AI assistant. */
   aiAccess: AiAccess;
+  /** Blocks mutating SQL/Redis statements and grid edits on this connection. */
+  readOnly: boolean;
 }
 
 export interface ServerInfo {

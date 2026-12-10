@@ -20,6 +20,7 @@ function config(overrides: Partial<ConnectionConfig> = {}): ConnectionConfig {
     hasPassword: true,
     hasSshSecret: true,
     aiAccess: "schema",
+    readOnly: false,
     ...overrides,
   };
 }

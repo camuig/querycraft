@@ -97,3 +97,8 @@ export function selectConnectionKind(id: string) {
 export function selectConnectionAiAccess(id: string) {
   return (s: ConnectionsState): AiAccess => s.configs.find((c) => c.id === id)?.aiAccess ?? "off";
 }
+
+/** Whether the connection is marked read-only (blocks writes and grid editing). */
+export function selectConnectionReadOnly(id: string) {
+  return (s: ConnectionsState): boolean => s.configs.find((c) => c.id === id)?.readOnly ?? false;
+}

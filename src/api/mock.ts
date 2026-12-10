@@ -37,6 +37,7 @@ let connections: ConnectionConfig[] = [
     hasPassword: true,
     hasSshSecret: false,
     aiAccess: "schema",
+    readOnly: false,
   },
   {
     id: "mock-2",
@@ -55,6 +56,7 @@ let connections: ConnectionConfig[] = [
     hasPassword: false,
     hasSshSecret: true,
     aiAccess: "schema",
+    readOnly: false,
   },
   {
     id: "mock-3",
@@ -73,6 +75,7 @@ let connections: ConnectionConfig[] = [
     hasPassword: false,
     hasSshSecret: false,
     aiAccess: "schema",
+    readOnly: false,
   },
   {
     id: "mock-4",
@@ -91,6 +94,7 @@ let connections: ConnectionConfig[] = [
     hasPassword: true,
     hasSshSecret: false,
     aiAccess: "schema",
+    readOnly: false,
   },
 ];
 
@@ -462,6 +466,7 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
           input.savePassword &&
           (!!input.sshSecret || (sameSshAuth && (existing?.hasSshSecret ?? false))),
         aiAccess: input.aiAccess,
+        readOnly: input.readOnly,
       };
       connections = connections.some((c) => c.id === saved.id)
         ? connections.map((c) => (c.id === saved.id ? saved : c))

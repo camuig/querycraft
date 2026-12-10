@@ -29,6 +29,7 @@ export interface FormState {
   sshKeyPath: string;
   sshSecret: string;
   aiAccess: AiAccess;
+  readOnly: boolean;
 }
 
 const MYSQL_DEFAULTS = dialectFor("mysql");
@@ -56,6 +57,7 @@ export const EMPTY_FORM: FormState = {
   sshKeyPath: "",
   sshSecret: "",
   aiAccess: "schema",
+  readOnly: false,
 };
 
 /** Builds the form state for editing an existing connection. */
@@ -83,6 +85,7 @@ export function formFromConfig(config: ConnectionConfig): FormState {
     sshKeyPath: ssh?.keyPath ?? "",
     sshSecret: "",
     aiAccess: config.aiAccess,
+    readOnly: config.readOnly,
   };
 }
 
@@ -138,6 +141,7 @@ export function buildInput(form: FormState, id: string | null): BuildInputResult
         ssh: null,
         sshSecret: null,
         aiAccess: form.aiAccess,
+        readOnly: form.readOnly,
       },
     };
   }
@@ -204,6 +208,7 @@ export function buildInput(form: FormState, id: string | null): BuildInputResult
       ssh,
       sshSecret: form.sshSecret.length > 0 ? form.sshSecret : null,
       aiAccess: form.aiAccess,
+      readOnly: form.readOnly,
     },
   };
 }

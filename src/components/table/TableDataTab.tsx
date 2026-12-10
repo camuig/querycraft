@@ -9,7 +9,7 @@ import { computeSelectionStats, formatSelectionStats } from "../../lib/gridStats
 import { newId } from "../../lib/ids";
 import { type AppAction, actionTitle, detectPlatform, gridActionsForEvent, shortcutLabel } from "../../lib/keymap";
 import { buildSelect, type OrderBySpec, qualify, sqlLiteral } from "../../lib/sqlBuilder";
-import { selectConnectionKind, useConnectionsStore } from "../../store/connectionsStore";
+import { selectConnectionKind, selectConnectionReadOnly, useConnectionsStore } from "../../store/connectionsStore";
 import { useExplorerStore } from "../../store/explorerStore";
 import { selectResolvedTheme, useSettingsStore } from "../../store/settingsStore";
 import { type TableDataTab as TableDataTabModel, useTabsStore } from "../../store/tabsStore";
@@ -25,6 +25,7 @@ export function TableDataTab({ tab, active }: { tab: TableDataTabModel; active: 
   const connect = useConnectionsStore((s) => s.connect);
   const setTabDirty = useTabsStore((s) => s.setTabDirty);
   const kind = useConnectionsStore(selectConnectionKind(tab.connectionId));
+  const connectionReadOnly = useConnectionsStore(selectConnectionReadOnly(tab.connectionId));
   const loadColumns = useExplorerStore((s) => s.loadColumns);
   const pageSize = useSettingsStore((s) => s.maxRows);
   const editorFontSize = useSettingsStore((s) => s.editorFontSize);
@@ -165,7 +166,7 @@ export function TableDataTab({ tab, active }: { tab: TableDataTabModel; active: 
     setSelectedCell(null);
   }, [rows, resultColumns, pkColumns, kind]);
 
-  const editable = (pkColumns?.length ?? 0) > 0 && dialectFor(kind).supportsEditing;
+  const editable = !connectionReadOnly && (pkColumns?.length ?? 0) > 0 && dialectFor(kind).supportsEditing;
   const changeCount = tracker ? countChanges(tracker, tracker.rows.length, resultColumns.length) : 0;
 
   useEffect(() => {
@@ -515,11 +516,13 @@ export function TableDataTab({ tab, active }: { tab: TableDataTabModel; active: 
           </span>
         ))}
         <div className="spacer" />
-        {!editable && pkColumns !== null && (
+        {!editable && (connectionReadOnly || pkColumns !== null) && (
           <span className="muted">
-            {dialectFor(kind).supportsEditing
-              ? "Table has no primary key — read only"
-              : `Read-only: ${dialectFor(kind).label} does not support row editing`}
+            {connectionReadOnly
+              ? "Read-only connection"
+              : dialectFor(kind).supportsEditing
+                ? "Table has no primary key — read only"
+                : `Read-only: ${dialectFor(kind).label} does not support row editing`}
           </span>
         )}
         <span className="muted">changes: {changeCount}</span>

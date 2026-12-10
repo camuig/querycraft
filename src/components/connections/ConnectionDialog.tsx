@@ -10,6 +10,7 @@ import {
   type FormState,
   formFromConfig,
 } from "../../lib/connectionForm";
+import { parseConnectionUrl } from "../../lib/connectionUrl";
 import { dialectFor } from "../../lib/dialect";
 import { NO_AUTOCORRECT } from "../../lib/inputProps";
 import { useConnectionsStore } from "../../store/connectionsStore";
@@ -58,6 +59,7 @@ export function ConnectionDialog() {
   const [testing, setTesting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [dsnInput, setDsnInput] = useState("");
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset the form only when the dialog opens
   useEffect(() => {
@@ -69,6 +71,7 @@ export function ConnectionDialog() {
     setTab("general");
     setError(null);
     setConfirmingDelete(false);
+    setDsnInput("");
   }, [dialog]);
 
   useEffect(() => {
@@ -86,6 +89,31 @@ export function ConnectionDialog() {
   function handleKindChange(kind: DbKind) {
     setForm((f) => applyKindChange(f, kind));
     if (dialectFor(kind).fileBased) setTab("general");
+  }
+
+  function handleParseDsn() {
+    const parsed = parseConnectionUrl(dsnInput);
+    if (!parsed.ok) {
+      setError(parsed.error);
+      return;
+    }
+    const v = parsed.value;
+    setError(null);
+    setForm((prev) => {
+      const base = applyKindChange(prev, v.kind);
+      return {
+        ...base,
+        name: base.name || v.name || "",
+        host: v.host ?? base.host,
+        port: v.port ?? base.port,
+        user: v.user ?? base.user,
+        password: v.password ?? base.password,
+        database: v.database ?? base.database,
+        path: v.path ?? base.path,
+        ssl: v.ssl ?? base.ssl,
+        sslVerify: v.sslVerify ?? base.sslVerify,
+      };
+    });
   }
 
   async function handleBrowse() {
@@ -219,6 +247,21 @@ export function ConnectionDialog() {
           <div className="modal-body">
             {tab === "general" ? (
               <div className="form-grid">
+                <label htmlFor="conn-dsn">URL / DSN</label>
+                <div className="form-row">
+                  <input
+                    id="conn-dsn"
+                    {...NO_AUTOCORRECT}
+                    style={{ flex: 1 }}
+                    placeholder="Paste postgres://, mysql://, redis://… URL"
+                    value={dsnInput}
+                    onChange={(e) => setDsnInput(e.target.value)}
+                  />
+                  <button type="button" onClick={handleParseDsn} disabled={!dsnInput.trim()}>
+                    Parse
+                  </button>
+                </div>
+
                 <span className="form-label">Type</span>
                 <EngineSelect value={form.kind} onChange={handleKindChange} />
 
@@ -365,6 +408,18 @@ export function ConnectionDialog() {
                 <span className="form-hint" style={{ marginTop: 0 }}>
                   {AI_ACCESS_HINTS[form.aiAccess]}
                 </span>
+
+                <span className="form-label">Safety</span>
+                <div className="form-row">
+                  <label style={{ textAlign: "left", display: "flex", alignItems: "center", gap: 6 }}>
+                    <input
+                      type="checkbox"
+                      checked={form.readOnly}
+                      onChange={(e) => setForm((f) => ({ ...f, readOnly: e.target.checked }))}
+                    />
+                    Read-only (block write queries and grid edits)
+                  </label>
+                </div>
               </div>
             ) : (
               <div className="form-grid">

@@ -108,6 +108,8 @@ struct StoredConnection {
     /// the fullest access (query, error and schema metadata).
     #[serde(default)]
     ai_access: AiAccess,
+    #[serde(default)]
+    read_only: bool,
 }
 
 fn default_true() -> bool {
@@ -149,6 +151,7 @@ pub struct ConnectionConfig {
     /// Whether the SSH password / passphrase is saved in the keyring or kept for this session.
     pub has_ssh_secret: bool,
     pub ai_access: AiAccess,
+    pub read_only: bool,
 }
 
 /// What the frontend sends when saving/testing a connection.
@@ -180,6 +183,8 @@ pub struct ConnectionInput {
     pub ssh_secret: Option<String>,
     #[serde(default)]
     pub ai_access: AiAccess,
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 impl ConnectionInput {
@@ -297,6 +302,7 @@ impl ConnectionStore {
             has_ssh_secret: stored.ssh.as_ref().is_some_and(|s| s.auth != SshAuth::Agent)
                 && self.get_secret(&stored.id, Secret::Ssh).is_some(),
             ai_access: stored.ai_access,
+            read_only: stored.read_only,
         }
     }
 
@@ -353,6 +359,7 @@ impl ConnectionStore {
             path: input.path,
             ssh: input.ssh,
             ai_access: input.ai_access,
+            read_only: input.read_only,
         };
 
         let previous_ssh_auth = {
@@ -537,6 +544,7 @@ mod tests {
             }),
             ssh_secret: Some("ssh-secret".to_string()),
             ai_access: AiAccess::Schema,
+            read_only: false,
         }
     }
 
@@ -636,6 +644,13 @@ mod tests {
             "savePassword":false,"database":null,"ssl":false,"color":null,"aiAccess":"query"}"#;
         let input: super::ConnectionInput = serde_json::from_str(json).unwrap();
         assert_eq!(input.ai_access, AiAccess::Query);
+    }
+
+    #[test]
+    fn stored_connection_without_read_only_defaults_to_false() {
+        let json = r#"{"id":"a","name":"n","host":"h","port":3306,"user":"u"}"#;
+        let stored: StoredConnection = serde_json::from_str(json).unwrap();
+        assert!(!stored.read_only);
     }
 
     #[test]
