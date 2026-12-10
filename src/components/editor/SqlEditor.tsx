@@ -9,7 +9,15 @@ import {
   moveLineUp,
 } from "@codemirror/commands";
 import { type SQLNamespace, sql } from "@codemirror/lang-sql";
-import { bracketMatching, HighlightStyle, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
+import {
+  bracketMatching,
+  foldGutter,
+  foldKeymap,
+  HighlightStyle,
+  indentOnInput,
+  indentUnit,
+  syntaxHighlighting,
+} from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Extension, Prec } from "@codemirror/state";
 import { oneDark } from "@codemirror/theme-one-dark";
@@ -42,8 +50,8 @@ export interface SqlEditorProps {
   onExecute: (mode: "current" | "all") => void;
   /** Engine of the connection — selects the SQL dialect for highlighting and completion. */
   kind: DbKind;
-  /** SQL: table name -> column names. Redis/Valkey: key name -> [] (only the keys matter). */
-  schema?: Record<string, string[]>;
+  /** SQL: table->cols or nested { schema: { table: cols } }. Redis/Valkey: key name -> []. */
+  schema?: SQLNamespace;
   defaultTable?: string;
   fontSize: number;
   theme: EditorTheme;
@@ -51,6 +59,8 @@ export interface SqlEditorProps {
   editorRef?: React.MutableRefObject<EditorView | null>;
   /** Enables inline AI completion ("ghost text") when set; omit/null to disable. */
   inlineSource?: InlineCompletionSource | null;
+  /** Reports cursor line/column (1-based) and selection length whenever selection changes. */
+  onCursorChange?: (pos: { line: number; col: number; selection: number }) => void;
 }
 
 const MONO_FONT = '"JetBrains Mono", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace';
@@ -105,15 +115,16 @@ function buildThemeExtension(theme: EditorTheme): Extension {
 
 function buildLanguageExtension(
   kind: DbKind,
-  schema: Record<string, string[]> | undefined,
+  schema: SQLNamespace | undefined,
   defaultTable: string | undefined,
 ): Extension {
   if (dialectFor(kind).queryLanguage === "redis") {
-    return redisLanguage(Object.keys(schema ?? {}));
+    const keys = schema && !Array.isArray(schema) ? Object.keys(schema) : [];
+    return redisLanguage(keys);
   }
   return sql({
     dialect: editorDialect(kind),
-    schema: (schema ?? {}) as SQLNamespace,
+    schema: schema ?? {},
     defaultTable,
     upperCaseKeywords: true,
   });
@@ -133,8 +144,10 @@ export function SqlEditor(props: SqlEditorProps) {
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   const onExecuteRef = useRef(onExecute);
+  const onCursorChangeRef = useRef(props.onCursorChange);
   onChangeRef.current = onChange;
   onExecuteRef.current = onExecute;
+  onCursorChangeRef.current = props.onCursorChange;
 
   const langCompartment = useRef(new Compartment()).current;
   const themeCompartment = useRef(new Compartment()).current;
@@ -177,6 +190,7 @@ export function SqlEditor(props: SqlEditorProps) {
       doc: props.value,
       extensions: [
         lineNumbers(),
+        foldGutter(),
         highlightActiveLine(),
         highlightActiveLineGutter(),
         highlightSpecialChars(),
@@ -200,12 +214,22 @@ export function SqlEditor(props: SqlEditorProps) {
           ...closeBracketsKeymap,
           ...historyKeymap,
           ...searchKeymap,
+          ...foldKeymap,
           ...completionKeymap,
           indentWithTab,
           ...defaultKeymap,
         ]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged) onChangeRef.current(update.state.doc.toString());
+          if (update.docChanged || update.selectionSet) {
+            const sel = update.state.selection.main;
+            const line = update.state.doc.lineAt(sel.head);
+            onCursorChangeRef.current?.({
+              line: line.number,
+              col: sel.head - line.from + 1,
+              selection: Math.abs(sel.to - sel.from),
+            });
+          }
         }),
         EditorView.theme({ "&": { height: "100%" }, ".cm-scroller": { overflow: "auto" } }),
       ],

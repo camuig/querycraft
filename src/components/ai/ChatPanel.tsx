@@ -180,12 +180,12 @@ export function ChatPanel() {
     let display: string | undefined;
     if (includeQuery) {
       const sql = currentConsoleStatement(ctx)?.trim();
-      if (sql) {
-        content = buildIncludeQueryMessage(text, sql, ctx.queryLanguage);
-        display = content;
-      } else {
+      if (!sql) {
         toast.error("No statement to include");
+        return;
       }
+      content = buildIncludeQueryMessage(text, sql, ctx.queryLanguage);
+      display = content;
     }
     useAiChatStore.getState().send(chatContext, content, display);
     setInput("");

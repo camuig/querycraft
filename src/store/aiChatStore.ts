@@ -70,6 +70,11 @@ export const useAiChatStore = create<AiChatState>()((set, get) => {
       return;
     }
 
+    const previousRequestId = conversationOf(key).requestId;
+    if (previousRequestId) {
+      aiCancel(previousRequestId).catch(() => undefined);
+    }
+
     const requestId = newId();
     const assistantId = newId();
     patch(key, {

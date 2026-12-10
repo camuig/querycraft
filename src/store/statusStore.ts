@@ -10,12 +10,22 @@ import { create } from "zustand";
  * The message does not disappear on its own — the caller decides when to change/clear it
  * (by passing null), since only it knows when the context (active tab) has changed.
  */
+export interface CursorPosition {
+  line: number;
+  col: number;
+  selection: number;
+}
+
 interface StatusState {
   message: string | null;
+  cursor: CursorPosition | null;
   setMessage: (message: string | null) => void;
+  setCursor: (cursor: CursorPosition | null) => void;
 }
 
 export const useStatusStore = create<StatusState>()((set) => ({
   message: null,
+  cursor: null,
   setMessage: (message) => set({ message }),
+  setCursor: (cursor) => set({ cursor }),
 }));

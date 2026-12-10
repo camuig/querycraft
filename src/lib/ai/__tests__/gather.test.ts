@@ -21,6 +21,7 @@ function connectionConfig(overrides: Partial<ConnectionConfig> & { id: string })
     hasPassword: false,
     hasSshSecret: false,
     aiAccess: "schema",
+    readOnly: false,
     ...overrides,
   };
 }

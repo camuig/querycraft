@@ -1,3 +1,4 @@
+import type { SQLNamespace } from "@codemirror/lang-sql";
 import type { EditorView } from "@codemirror/view";
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeTextFile } from "@tauri-apps/plugin-fs";
@@ -5,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import * as api from "../../api/commands";
 import type { ExecuteRequest, StatementResult } from "../../api/types";
+import { explainSqlFor } from "../../lib/ai/explain";
 import { gatherSchemaContext } from "../../lib/ai/gather";
 import { buildInlineSystemPrompt, buildInlineUserMessage, cleanCompletion } from "../../lib/ai/inline";
 import { dispatchCommand, registerCommand } from "../../lib/commandBus";
@@ -13,12 +15,20 @@ import { dialectFor } from "../../lib/dialect";
 import { registerConsoleEditor } from "../../lib/editorRegistry";
 import { newId } from "../../lib/ids";
 import { actionTitle } from "../../lib/keymap";
+import { extractReferencedTables, wordAtCursor } from "../../lib/sqlComplete";
+import { formatSql } from "../../lib/sqlFormat";
+import { dangerousSqlReason, isWriteSql } from "../../lib/sqlSafety";
 import { splitOptionsFor, statementAtCursor } from "../../lib/sqlSplit";
 import { getInlineAiConfig, useAiStore } from "../../store/aiStore";
-import { selectConnectionAiAccess, selectConnectionKind, useConnectionsStore } from "../../store/connectionsStore";
+import {
+  selectConnectionAiAccess,
+  selectConnectionKind,
+  selectConnectionReadOnly,
+  useConnectionsStore,
+} from "../../store/connectionsStore";
 import { useExplorerStore } from "../../store/explorerStore";
 import { selectResolvedTheme, useSettingsStore } from "../../store/settingsStore";
-import { useStatusStore } from "../../store/statusStore";
+import { type CursorPosition, useStatusStore } from "../../store/statusStore";
 import type { ConsoleTab as ConsoleTabModel } from "../../store/tabsStore";
 import { useTabsStore } from "../../store/tabsStore";
 import { toast } from "../../store/toastStore";
@@ -33,11 +43,14 @@ import { useAiChatActions } from "./useAiChatActions";
 /** SQL console tab: toolbar (run / cancel / database), editor on top, results below. */
 export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: boolean }) {
   const updateConsole = useTabsStore((s) => s.updateConsole);
+  const openTableData = useTabsStore((s) => s.openTableData);
+  const openDdl = useTabsStore((s) => s.openDdl);
   const setTabDirty = useTabsStore((s) => s.setTabDirty);
   const setTabRunning = useTabsStore((s) => s.setTabRunning);
   const connect = useConnectionsStore((s) => s.connect);
   const kind = useConnectionsStore(selectConnectionKind(tab.connectionId));
   const aiAccess = useConnectionsStore(selectConnectionAiAccess(tab.connectionId));
+  const readOnly = useConnectionsStore(selectConnectionReadOnly(tab.connectionId));
   const runtimeStatus = useConnectionsStore((s) => s.runtime[tab.connectionId]?.status ?? "disconnected");
   const databases = useExplorerStore((s) => s.databases[tab.connectionId]);
   const loadDatabases = useExplorerStore((s) => s.loadDatabases);
@@ -49,7 +62,9 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
   const editorFontSize = useSettingsStore((s) => s.editorFontSize);
   const theme = useSettingsStore(selectResolvedTheme);
   const setStatusMessage = useStatusStore((s) => s.setMessage);
+  const setStatusCursor = useStatusStore((s) => s.setCursor);
   const isRedis = dialectFor(kind).queryLanguage === "redis";
+  const supportsTx = !isRedis && kind !== "clickhouse";
   const serverVersion = useConnectionsStore((s) => s.runtime[tab.connectionId]?.serverInfo?.serverVersion);
   const aiInlineEnabled = useSettingsStore((s) => s.aiInlineEnabled);
   const aiProviderId = useSettingsStore((s) => s.aiProviderId);
@@ -60,6 +75,8 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
   const editorRef = useRef<EditorView | null>(null);
   const [localSql, setLocalSql] = useState(tab.sql);
   const [savedFileSql, setSavedFileSql] = useState<string | null>(tab.filePath ? tab.sql : null);
+  const [manualTx, setManualTx] = useState(false);
+  const [inTransaction, setInTransaction] = useState(false);
   const [redisKeys, setRedisKeys] = useState<string[]>([]);
   const [results, setResults] = useState<StatementResult[]>([]);
   const [running, setRunning] = useState(false);
@@ -67,6 +84,7 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
   const [elapsedMs, setElapsedMs] = useState<number | null>(null);
   const currentQueryId = useRef<string | null>(null);
   const saveTimer = useRef<number | undefined>(undefined);
+  const lastCursorRef = useRef<CursorPosition | null>(null);
 
   const aiAssist = useAiAssist({
     connectionId: tab.connectionId,
@@ -108,16 +126,33 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
   }, [tab.id, running, setTabRunning]);
 
   useEffect(() => {
-    const dirty = tab.filePath ? localSql !== savedFileSql : false;
+    const dirty = inTransaction || (tab.filePath ? localSql !== savedFileSql : false);
     setTabDirty(tab.id, dirty);
     return () => setTabDirty(tab.id, false);
-  }, [tab.id, tab.filePath, localSql, savedFileSql, setTabDirty]);
+  }, [tab.id, tab.filePath, localSql, savedFileSql, inTransaction, setTabDirty]);
+
+  useEffect(() => {
+    if (!active) {
+      setStatusCursor(null);
+      return;
+    }
+    if (lastCursorRef.current) setStatusCursor(lastCursorRef.current);
+    return () => setStatusCursor(null);
+  }, [active, setStatusCursor]);
+
+  const handleCursorChange = useCallback(
+    (pos: CursorPosition) => {
+      lastCursorRef.current = pos;
+      if (active) setStatusCursor(pos);
+    },
+    [active, setStatusCursor],
+  );
 
   useEffect(() => {
     if (runtimeStatus === "connected") loadDatabases(tab.connectionId).catch(() => undefined);
   }, [runtimeStatus, tab.connectionId, loadDatabases]);
 
-  // Tables of the current database plus (when there are not too many) their columns for autocomplete.
+  // Load tables for the active database; eagerly load columns for <=150 tables, or lazily as typed for larger schemas.
   useEffect(() => {
     if (!tab.database || runtimeStatus !== "connected" || isRedis) return;
     const db = tab.database;
@@ -130,6 +165,26 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
       .catch(() => undefined);
   }, [tab.connectionId, tab.database, runtimeStatus, isRedis, loadTables, loadColumns]);
 
+  // Lazy column loading for large schemas (> 150 tables) based on tables referenced in the editor.
+  useEffect(() => {
+    if (!tab.database || runtimeStatus !== "connected" || isRedis) return;
+    const db = tab.database;
+    const list = tables[`${tab.connectionId}/${db}`];
+    if (!list || list.length <= 150) return;
+    const timer = window.setTimeout(() => {
+      const refs = extractReferencedTables(
+        localSql,
+        list.map((t) => t.name),
+      );
+      for (const name of refs) {
+        if (!columnsCache[`${tab.connectionId}/${db}/${name}`]) {
+          loadColumns(tab.connectionId, db, name).catch(() => undefined);
+        }
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [localSql, tab.connectionId, tab.database, runtimeStatus, isRedis, tables, columnsCache, loadColumns]);
+
   // Redis/Valkey: key names of the current database for autocomplete (not cached in explorerStore —
   // this list only feeds the editor and uses its own limit).
   useEffect(() => {
@@ -141,25 +196,34 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
       .catch(() => undefined);
   }, [isRedis, tab.connectionId, tab.database, runtimeStatus]);
 
-  const schema = useMemo(() => {
+  const schema = useMemo<SQLNamespace | undefined>(() => {
     if (!tab.database) return undefined;
     if (isRedis) {
       const result: Record<string, string[]> = {};
       for (const name of redisKeys) result[name] = [];
       return result;
     }
-    const list = tables[`${tab.connectionId}/${tab.database}`] ?? [];
-    const result: Record<string, string[]> = {};
-    for (const t of list) {
+    const result: Record<string, SQLNamespace> = {};
+    const currentList = tables[`${tab.connectionId}/${tab.database}`] ?? [];
+    for (const t of currentList) {
       const cols = columnsCache[`${tab.connectionId}/${tab.database}/${t.name}`];
       result[t.name] = cols ? cols.map((c) => c.name) : [];
     }
+    for (const db of databases ?? []) {
+      const dbTables = tables[`${tab.connectionId}/${db}`];
+      if (!dbTables || dbTables.length === 0) continue;
+      const ns: Record<string, string[]> = {};
+      for (const t of dbTables) {
+        const cols = columnsCache[`${tab.connectionId}/${db}/${t.name}`];
+        ns[t.name] = cols ? cols.map((c) => c.name) : [];
+      }
+      result[db] = ns;
+    }
     return result;
-  }, [tables, columnsCache, tab.connectionId, tab.database, isRedis, redisKeys]);
+  }, [tables, columnsCache, databases, tab.connectionId, tab.database, isRedis, redisKeys]);
 
-  // Schema context for inline completion (aiAccess "schema" only): computed once per console and
-  // recomputed only when the set of table names for the current database actually changes, so the
-  // inline system prompt stays identical between requests (the provider can cache it).
+  // Schema context for inline completion (aiAccess "schema" only): refreshes when the tables or
+  // editor text changes (debounced) so tables beyond the first 40 are included when referenced.
   const tableNamesKey = useMemo(() => {
     if (!tab.database) return "";
     const list = tables[`${tab.connectionId}/${tab.database}`];
@@ -167,24 +231,28 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
   }, [tables, tab.connectionId, tab.database]);
 
   const [inlineSchema, setInlineSchema] = useState("");
-  // biome-ignore lint/correctness/useExhaustiveDependencies: tableNamesKey is a recompute trigger, not read in the body
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tableNamesKey and localSql trigger a debounced refresh
   useEffect(() => {
     if (aiAccess !== "schema" || isRedis || !tab.database) {
       setInlineSchema("");
       return;
     }
     let cancelled = false;
-    gatherSchemaContext(tab.connectionId, tab.database, "")
-      .then((ctx) => {
-        if (!cancelled) setInlineSchema(ctx);
-      })
-      .catch(() => {
-        if (!cancelled) setInlineSchema("");
-      });
+    const db = tab.database;
+    const timer = window.setTimeout(() => {
+      gatherSchemaContext(tab.connectionId, db, localSql)
+        .then((ctx) => {
+          if (!cancelled) setInlineSchema(ctx);
+        })
+        .catch(() => {
+          if (!cancelled) setInlineSchema("");
+        });
+    }, 500);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [aiAccess, isRedis, tab.connectionId, tab.database, tableNamesKey]);
+  }, [aiAccess, isRedis, tab.connectionId, tab.database, tableNamesKey, localSql]);
   const inlineSchemaRef = useRef(inlineSchema);
   inlineSchemaRef.current = inlineSchema;
 
@@ -256,8 +324,18 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
   }, [connect, tab.connectionId]);
 
   const runSql = useCallback(
-    async (sql: string, rowsLimit: number, databaseOverride?: string | null) => {
+    async (sql: string, rowsLimit: number, opts?: { skipSafetyCheck?: boolean; skipAutoBegin?: boolean }) => {
       if (!sql.trim() || runningRef.current) return;
+      if (!opts?.skipSafetyCheck) {
+        if (readOnly && isWriteSql(sql, kind)) {
+          toast.error("Read-only connection: write statements are blocked");
+          return;
+        }
+        if (!readOnly) {
+          const danger = dangerousSqlReason(sql, kind);
+          if (danger && !window.confirm(`${danger} Execute anyway?`)) return;
+        }
+      }
       runningRef.current = true;
       setRunning(true);
       try {
@@ -272,13 +350,31 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
       currentQueryId.current = queryId;
       const started = performance.now();
       try {
+        if (supportsTx && manualTx && !inTransaction && !opts?.skipAutoBegin) {
+          const beginSql = kind === "mssql" ? "BEGIN TRANSACTION" : "BEGIN";
+          const beginRes = await api.executeQuery({
+            connectionId: tab.connectionId,
+            sessionId: tab.sessionId,
+            queryId: newId(),
+            sql: beginSql,
+            maxRows: 1,
+            database: tab.database,
+            stopOnError: true,
+          });
+          if (beginRes[0]?.kind === "error") {
+            toast.error(beginRes[0].error ?? "Failed to begin transaction");
+            return;
+          }
+          setInTransaction(true);
+        }
+
         const request: ExecuteRequest = {
           connectionId: tab.connectionId,
           sessionId: tab.sessionId,
           queryId,
           sql,
           maxRows: rowsLimit,
-          database: databaseOverride !== undefined ? databaseOverride : tab.database,
+          database: tab.database,
           stopOnError: true,
         };
         const res = await api.executeQuery(request);
@@ -310,33 +406,114 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
         currentQueryId.current = null;
       }
     },
-    [ensureConnected, tab.connectionId, tab.sessionId, tab.database, setStatusMessage],
+    [
+      ensureConnected,
+      tab.connectionId,
+      tab.sessionId,
+      tab.database,
+      setStatusMessage,
+      readOnly,
+      kind,
+      supportsTx,
+      manualTx,
+      inTransaction,
+    ],
   );
+
+  const selectedOrCursorSql = useCallback((): string => {
+    const view = editorRef.current;
+    const text = view ? view.state.doc.toString() : localSql;
+    const sel = view?.state.selection.main;
+    if (sel && !sel.empty) return text.slice(sel.from, sel.to);
+    const pos = sel ? sel.head : text.length;
+    if (isRedis) return commandAtCursor(text, pos)?.sql ?? "";
+    return statementAtCursor(text, pos, splitOptionsFor(kind))?.sql ?? "";
+  }, [localSql, isRedis, kind]);
 
   const handleExecute = useCallback(
     (mode: "current" | "all") => {
       if (runningRef.current) return;
       const view = editorRef.current;
       const text = view ? view.state.doc.toString() : localSql;
-      let sqlToRun: string;
       const sel = view?.state.selection.main;
-      if (sel && !sel.empty) {
-        sqlToRun = text.slice(sel.from, sel.to);
-      } else if (mode === "all") {
-        sqlToRun = text;
-      } else if (isRedis) {
-        const pos = sel ? sel.head : text.length;
-        const cmd = commandAtCursor(text, pos);
-        sqlToRun = cmd ? cmd.sql : "";
-      } else {
-        const pos = sel ? sel.head : text.length;
-        const stmt = statementAtCursor(text, pos, splitOptionsFor(kind));
-        sqlToRun = stmt ? stmt.sql : "";
-      }
+      const sqlToRun = sel && !sel.empty ? text.slice(sel.from, sel.to) : mode === "all" ? text : selectedOrCursorSql();
       if (!sqlToRun.trim()) return;
       void runSql(sqlToRun, maxRows);
     },
-    [localSql, maxRows, runSql, kind, isRedis],
+    [localSql, maxRows, runSql, selectedOrCursorSql],
+  );
+
+  const handleExplain = useCallback(() => {
+    const stmtSql = selectedOrCursorSql().trim();
+    if (!stmtSql) {
+      toast.info("Place the cursor on a statement to explain");
+      return;
+    }
+    const explainSql = explainSqlFor(kind, stmtSql, serverVersion);
+    if (!explainSql) {
+      toast.info(`Native EXPLAIN is not available for ${dialectFor(kind).label} or this statement`);
+      return;
+    }
+    void runSql(explainSql, maxRows, { skipSafetyCheck: true });
+  }, [selectedOrCursorSql, kind, serverVersion, runSql, maxRows]);
+
+  const handleFormatSql = useCallback(() => {
+    const view = editorRef.current;
+    if (!view) {
+      setLocalSql((prev) => formatSql(prev, kind));
+      return;
+    }
+    const sel = view.state.selection.main;
+    const from = sel.empty ? 0 : sel.from;
+    const to = sel.empty ? view.state.doc.length : sel.to;
+    const source = view.state.sliceDoc(from, to);
+    const formatted = formatSql(source, kind);
+    if (formatted !== source) {
+      view.dispatch({ changes: { from, to, insert: formatted } });
+    }
+  }, [kind]);
+
+  const handleCommit = useCallback(async () => {
+    if (!inTransaction) return;
+    await runSql("COMMIT", 1, { skipSafetyCheck: true, skipAutoBegin: true });
+    setInTransaction(false);
+  }, [inTransaction, runSql]);
+
+  const handleRollback = useCallback(async () => {
+    if (!inTransaction) return;
+    await runSql("ROLLBACK", 1, { skipSafetyCheck: true, skipAutoBegin: true });
+    setInTransaction(false);
+  }, [inTransaction, runSql]);
+
+  const navigateSymbolAtCursor = useCallback(
+    (target: "data" | "ddl"): boolean => {
+      const view = editorRef.current;
+      if (!view?.hasFocus) return false;
+      const ident = wordAtCursor(view.state.doc.toString(), view.state.selection.main.head);
+      if (!ident) return false;
+      const candidates: { db: string; table: string }[] = [];
+      if (tab.database) {
+        for (const t of tables[`${tab.connectionId}/${tab.database}`] ?? []) {
+          candidates.push({ db: tab.database, table: t.name });
+        }
+      }
+      for (const db of databases ?? []) {
+        if (db === tab.database) continue;
+        for (const t of tables[`${tab.connectionId}/${db}`] ?? []) {
+          candidates.push({ db, table: t.name });
+        }
+      }
+      const lower = ident.toLowerCase();
+      const match = candidates.find((c) => {
+        const full = `${c.db}.${c.table}`.toLowerCase();
+        return c.table.toLowerCase() === lower || full === lower;
+      });
+      if (!match) return false;
+      if (target === "ddl") openDdl(tab.connectionId, match.db, match.table);
+      else openTableData(tab.connectionId, match.db, match.table);
+      return true;
+    },
+    [tab.connectionId, tab.database, tables, databases, openDdl, openTableData],
   );
 
   const handleCancel = useCallback(() => {
@@ -386,6 +563,15 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
       registerCommand("saveSqlFile", () => {
         void handleSaveFile();
       }),
+      registerCommand("formatSql", () => {
+        handleFormatSql();
+      }),
+      registerCommand("explainStatement", () => {
+        if (running) return false;
+        handleExplain();
+      }),
+      registerCommand("goToDdl", () => navigateSymbolAtCursor("ddl")),
+      registerCommand("openTableData", () => navigateSymbolAtCursor("data")),
       registerCommand("aiGenerate", () => {
         if (aiAccess === "off") return false;
         aiAssist.openGenerate();
@@ -408,6 +594,9 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
     handleExecute,
     handleCancel,
     handleSaveFile,
+    handleFormatSql,
+    handleExplain,
+    navigateSymbolAtCursor,
     aiAccess,
     aiAssist.openGenerate,
     aiChatActions.explain,
@@ -456,14 +645,18 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
 
   const handleDatabaseChange = useCallback(
     (db: string) => {
+      if (inTransaction && !window.confirm("Switching databases will roll back the active transaction. Continue?")) {
+        return;
+      }
       const nextDb = db || null;
+      setInTransaction(false);
       updateConsole(tab.id, { database: nextDb });
       if (useConnectionsStore.getState().runtime[tab.connectionId]?.status === "connected") {
         // Recreate the tab's dedicated session on the next query so every engine applies the new database/schema cleanly.
         void api.closeSession(tab.connectionId, tab.sessionId).catch(() => undefined);
       }
     },
-    [tab.id, tab.connectionId, tab.sessionId, updateConsole],
+    [tab.id, tab.connectionId, tab.sessionId, inTransaction, updateConsole],
   );
 
   const handleFixError = useCallback(
@@ -498,6 +691,57 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
           <button type="button" onClick={handleCancel} title={actionTitle("cancelQuery", "Cancel")}>
             ■ Cancel
           </button>
+        )}
+        {!isRedis && kind !== "mssql" && (
+          <button
+            type="button"
+            className="outline"
+            onClick={handleExplain}
+            disabled={running}
+            title="Show execution plan (EXPLAIN)"
+          >
+            Explain
+          </button>
+        )}
+        {!isRedis && (
+          <button
+            type="button"
+            className="outline"
+            onClick={handleFormatSql}
+            title={actionTitle("formatSql", "Format SQL")}
+          >
+            Format
+          </button>
+        )}
+        {supportsTx && (
+          <>
+            <div className="sep" />
+            <button
+              type="button"
+              className="outline"
+              disabled={inTransaction}
+              onClick={() => setManualTx((m) => !m)}
+              title={
+                inTransaction
+                  ? "Commit or rollback the open transaction first"
+                  : manualTx
+                    ? "Manual transactions (BEGIN before first statement)"
+                    : "Auto-commit mode"
+              }
+            >
+              Tx: {manualTx ? "Manual" : "Auto"}
+            </button>
+            {inTransaction && (
+              <>
+                <button type="button" className="primary" disabled={running} onClick={() => void handleCommit()}>
+                  Commit
+                </button>
+                <button type="button" className="outline" disabled={running} onClick={() => void handleRollback()}>
+                  Rollback
+                </button>
+              </>
+            )}
+          </>
         )}
         <div className="sep" />
         <select
@@ -560,6 +804,7 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
               theme={theme}
               editorRef={editorRef}
               inlineSource={inlineSource}
+              onCursorChange={handleCursorChange}
             />
           </Panel>
           <Separator className="resize-handle horizontal" />

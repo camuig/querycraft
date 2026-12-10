@@ -47,7 +47,7 @@ async function copyText(text: string) {
  */
 export function AiAssistBar({ api }: { api: AiAssistApi }) {
   const { state } = api;
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const openSettings = useSettingsStore((s) => s.openDialog);
 
   const showInput = state.status === "prompting" || state.status === "result";
@@ -91,8 +91,9 @@ export function AiAssistBar({ api }: { api: AiAssistApi }) {
 
       {showInput && (
         <div className="ai-assist-input-row">
-          <input
+          <textarea
             ref={inputRef}
+            rows={2}
             {...NO_AUTOCORRECT}
             placeholder={
               state.status === "result"
@@ -103,6 +104,7 @@ export function AiAssistBar({ api }: { api: AiAssistApi }) {
             }
             value={state.draft}
             onChange={(e) => api.setDraft(e.target.value)}
+            style={{ flex: 1, resize: "vertical", font: "inherit" }}
           />
           <button type="button" className="primary" onClick={api.submit} disabled={!state.draft.trim()}>
             {state.status === "result" ? "Refine" : "Generate"}
