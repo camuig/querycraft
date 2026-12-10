@@ -174,4 +174,53 @@ describe("buildTree — Redis/Valkey", () => {
     // The key listing was loaded with the pattern derived from the filter, not filtered again here.
     expect(tree.some((n) => n.kind === "key" && n.label === "anything")).toBe(true);
   });
+
+  it("keeps table columns visible while indexes or foreign keys are loading or errored", () => {
+    const input: TreeModelInput = {
+      ...baseInput([conn("c1", "pg", "postgres")]),
+      runtimeStatus: { c1: "connected" },
+      databases: { c1: ["public"] },
+      tables: { "c1/public": [{ name: "orders", kind: "table", engine: null, rows: 10, comment: "" }] },
+      columns: {
+        "c1/public/orders": [
+          {
+            name: "id",
+            dataType: "int",
+            columnType: "int4",
+            nullable: false,
+            key: "PRI",
+            defaultValue: null,
+            extra: "",
+            comment: "",
+            ordinal: 1,
+          },
+        ],
+      },
+      expanded: {
+        c1: true,
+        "c1/public": true,
+        "c1/public#group-tables": true,
+        "c1/public/orders": true,
+        "c1/public/orders#indexes": true,
+        "c1/public/orders#fks": true,
+      },
+      loading: { "c1/public/orders#indexes": true },
+      errors: { "c1/public/orders#fks": "permission denied" },
+    };
+    const tree = buildTree(input);
+    expect(tree.some((n) => n.kind === "column" && n.label === "id")).toBe(true);
+    expect(tree.some((n) => n.kind === "loading" && n.key === "c1/public/orders#indexes#loading")).toBe(true);
+    expect(tree.some((n) => n.kind === "error" && n.label === "permission denied")).toBe(true);
+  });
+
+  it("shows runtimeErrors message when connection status is error", () => {
+    const input: TreeModelInput = {
+      ...baseInput([conn("c1", "mysql", "mysql")]),
+      runtimeStatus: { c1: "error" },
+      runtimeErrors: { c1: "Access denied for user" },
+      expanded: { c1: true },
+    };
+    const tree = buildTree(input);
+    expect(tree.find((n) => n.kind === "error")?.label).toBe("Access denied for user");
+  });
 });

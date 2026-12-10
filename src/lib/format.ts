@@ -16,6 +16,23 @@ export function isNumericType(typeName: string | null | undefined): boolean {
   return NUMERIC_TYPE_RE.test(base);
 }
 
+const EMPTY_TO_NULL_RE = /^(bool(ean)?|bit|uuid|uniqueidentifier)$/i;
+
+/**
+ * Converts a string entered into an inline grid cell editor into the typed `CellValue`.
+ * For numeric, boolean, UUID, and temporal columns, an empty/whitespace-only string becomes `null`;
+ * for text/JSON columns, an empty string is preserved as `""`.
+ */
+export function coerceCellInput(raw: string, typeName: string | null | undefined, isTemporal = false): CellValue {
+  const trimmed = raw.trim();
+  if (isTemporal) return trimmed === "" ? null : trimmed;
+  if (trimmed === "" && typeName) {
+    const base = typeName.replace(/\(.*\)$/, "").trim();
+    if (isNumericType(base) || EMPTY_TO_NULL_RE.test(base)) return null;
+  }
+  return raw;
+}
+
 /**
  * Formats a cell value for display in the grid.
  * null -> "" (the grid marks null itself via a CSS class, so we don't write "<null>" here).

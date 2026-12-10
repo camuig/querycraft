@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CellValue, ColumnMeta } from "../../api/types";
-import { formatCell, isNumericType, rowsToClipboardText, toSqlInserts, toTsv } from "../format";
+import { coerceCellInput, formatCell, isNumericType, rowsToClipboardText, toSqlInserts, toTsv } from "../format";
 
 function col(name: string): ColumnMeta {
   return {
@@ -145,5 +145,23 @@ describe("isNumericType", () => {
     expect(isNumericType("DATETIME")).toBe(false);
     expect(isNumericType(null)).toBe(false);
     expect(isNumericType(undefined)).toBe(false);
+  });
+});
+
+describe("coerceCellInput", () => {
+  it("converts empty input to null for numeric, boolean, uuid, and temporal columns", () => {
+    expect(coerceCellInput("", "INT")).toBeNull();
+    expect(coerceCellInput("   ", "DECIMAL(10,2)")).toBeNull();
+    expect(coerceCellInput("", "BOOLEAN")).toBeNull();
+    expect(coerceCellInput("", "UUID")).toBeNull();
+    expect(coerceCellInput("   ", "DATE", true)).toBeNull();
+    expect(coerceCellInput(" 2026-01-01 ", "DATE", true)).toBe("2026-01-01");
+  });
+
+  it("preserves empty strings for text and JSON columns", () => {
+    expect(coerceCellInput("", "VARCHAR")).toBe("");
+    expect(coerceCellInput("", "TEXT")).toBe("");
+    expect(coerceCellInput("", "JSON")).toBe("");
+    expect(coerceCellInput("abc", "INT")).toBe("abc");
   });
 });

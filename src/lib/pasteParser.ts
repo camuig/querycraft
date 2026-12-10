@@ -8,9 +8,16 @@ export type Delimiter = (typeof DELIMITERS)[number];
 
 /** Detects the column delimiter: the first candidate found in the first non-empty line. */
 export function detectDelimiter(lines: string[]): Delimiter | null {
-  const sample = lines.find((l) => l.trim().length > 0) ?? "";
+  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  const sample = nonEmpty[0] ?? "";
+  if (sample.includes("\t")) return "\t";
+  // A single-line JSON object/array copied into a cell should stay intact rather than splitting on commas.
+  const trimmed = sample.trim();
+  if (nonEmpty.length === 1 && (trimmed.startsWith("{") || trimmed.startsWith("["))) {
+    return null;
+  }
   for (const d of DELIMITERS) {
-    if (sample.includes(d)) return d;
+    if (d !== "\t" && sample.includes(d)) return d;
   }
   return null;
 }

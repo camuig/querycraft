@@ -57,6 +57,7 @@ export interface TreeNode {
 export interface TreeModelInput {
   connections: ConnectionConfig[];
   runtimeStatus: Record<string, ConnectionStatus>;
+  runtimeErrors?: Record<string, string | null>;
   databases: Record<string, string[]>;
   tables: Record<string, TableInfo[]>;
   columns: Record<string, ColumnInfo[]>;
@@ -78,7 +79,7 @@ const STATUS_COLOR: Record<ConnectionStatus, string> = {
 };
 
 export function fmtCount(n: number): string {
-  return n.toLocaleString("ru-RU");
+  return n.toLocaleString("en-US");
 }
 
 function matches(name: string, filter: string): boolean {
@@ -133,7 +134,8 @@ export function buildTree(input: TreeModelInput): TreeNode[] {
       continue;
     }
     if (status === "error") {
-      result.push(...statusChildren(1, conn.id, undefined, cKey, false, input.errors[cKey] ?? "Connection error"));
+      const err = input.runtimeErrors?.[cKey] ?? input.errors[cKey] ?? "Connection error";
+      result.push(...statusChildren(1, conn.id, undefined, cKey, false, err));
       continue;
     }
     if (input.loading[cKey]) {
@@ -340,7 +342,9 @@ function tableChildren(
     expandable: true,
   });
   if (input.expanded[idxKey]) {
-    if (input.loading[tKey]) out.push(...statusChildren(5, connectionId, database, idxKey, true, undefined));
+    if (input.loading[idxKey]) out.push(...statusChildren(5, connectionId, database, idxKey, true, undefined));
+    else if (input.errors[idxKey])
+      out.push(...statusChildren(5, connectionId, database, idxKey, false, input.errors[idxKey]));
     else {
       const idxs = input.indexes[tKey];
       for (const idx of idxs ?? []) {
@@ -373,7 +377,9 @@ function tableChildren(
       expandable: true,
     });
     if (input.expanded[fkKey]) {
-      if (input.loading[tKey]) out.push(...statusChildren(5, connectionId, database, fkKey, true, undefined));
+      if (input.loading[fkKey]) out.push(...statusChildren(5, connectionId, database, fkKey, true, undefined));
+      else if (input.errors[fkKey])
+        out.push(...statusChildren(5, connectionId, database, fkKey, false, input.errors[fkKey]));
       else {
         for (const fk of fks ?? []) {
           out.push({

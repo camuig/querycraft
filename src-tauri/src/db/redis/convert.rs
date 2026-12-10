@@ -106,34 +106,40 @@ fn is_scalar(value: &RedisValue) -> bool {
     !matches!(value, RedisValue::Array(_) | RedisValue::Set(_) | RedisValue::Map(_))
 }
 
-/// Converts a bulk/simple string to `CellValue`: UTF-8 text as-is, anything
-/// else as a `0x...` hex string (binary-safe values, e.g. serialized data).
-fn text_cell(bytes: &[u8]) -> CellValue {
+/// Converts a bulk/simple string to `(CellValue, is_binary)`: UTF-8 text as-is,
+/// non-UTF-8 bytes as a `0x...` hex string marked binary so editors do not overwrite raw bytes with ASCII text.
+fn text_cell(bytes: &[u8]) -> (CellValue, bool) {
     match std::str::from_utf8(bytes) {
-        Ok(s) => CellValue::String(s.to_string()),
-        Err(_) => CellValue::String(bytes_to_hex(bytes)),
+        Ok(s) => (CellValue::String(s.to_string()), false),
+        Err(_) => (CellValue::String(bytes_to_hex(bytes)), true),
     }
 }
 
-/// One reply value as a grid cell, plus the column type name it maps to.
+/// One reply value as a grid cell, its column type name, and whether it holds non-UTF-8 binary data.
 /// Nested values (arrays, sets, maps) become their compact JSON text.
-fn cell_of(value: &RedisValue) -> (CellValue, &'static str) {
+fn cell_of(value: &RedisValue) -> (CellValue, &'static str, bool) {
     match value {
-        RedisValue::Nil => (CellValue::Null, "NULL"),
-        RedisValue::Int(n) => (int_to_json(*n), "INTEGER"),
-        RedisValue::Okay => (CellValue::String("OK".to_string()), "STRING"),
-        RedisValue::SimpleString(s) => (CellValue::String(s.clone()), "STRING"),
-        RedisValue::BulkString(bytes) => (text_cell(bytes), "STRING"),
-        RedisValue::Double(f) => (float_to_json(*f), "DOUBLE"),
-        RedisValue::Boolean(b) => (CellValue::Bool(*b), "BOOLEAN"),
-        RedisValue::VerbatimString { text, .. } => (CellValue::String(text.clone()), "STRING"),
-        RedisValue::BigNumber(raw) => (text_cell(raw), "STRING"),
+        RedisValue::Nil => (CellValue::Null, "NULL", false),
+        RedisValue::Int(n) => (int_to_json(*n), "INTEGER", false),
+        RedisValue::Okay => (CellValue::String("OK".to_string()), "STRING", false),
+        RedisValue::SimpleString(s) => (CellValue::String(s.clone()), "STRING", false),
+        RedisValue::BulkString(bytes) => {
+            let (cell, binary) = text_cell(bytes);
+            (cell, if binary { "BLOB" } else { "STRING" }, binary)
+        }
+        RedisValue::Double(f) => (float_to_json(*f), "DOUBLE", false),
+        RedisValue::Boolean(b) => (CellValue::Bool(*b), "BOOLEAN", false),
+        RedisValue::VerbatimString { text, .. } => (CellValue::String(text.clone()), "STRING", false),
+        RedisValue::BigNumber(raw) => {
+            let (cell, binary) = text_cell(raw);
+            (cell, "STRING", binary)
+        }
         RedisValue::Attribute { data, .. } => cell_of(data),
         RedisValue::Array(_) | RedisValue::Set(_) | RedisValue::Map(_) | RedisValue::Push { .. } => {
-            (CellValue::String(to_json_value(value).to_string()), "JSON")
+            (CellValue::String(to_json_value(value).to_string()), "JSON", false)
         }
-        RedisValue::ServerError(e) => (CellValue::String(format!("ERROR: {e:?}")), "STRING"),
-        _ => (CellValue::String(format!("{value:?}")), "STRING"),
+        RedisValue::ServerError(e) => (CellValue::String(format!("ERROR: {e:?}")), "STRING", false),
+        _ => (CellValue::String(format!("{value:?}")), "STRING", false),
     }
 }
 
@@ -208,12 +214,22 @@ fn array_column_result(sql: &str, column_name: &str, items: Vec<RedisValue>, max
     let type_name = items
         .iter()
         .find_map(|v| {
-            let (_, t) = cell_of(v);
+            let (_, t, _) = cell_of(v);
             (t != "NULL").then_some(t)
         })
         .unwrap_or("STRING");
-    let rows = items.into_iter().take(max_rows).map(|v| vec![cell_of(&v).0]).collect();
-    let column = ColumnMeta::simple(column_name, type_name, true);
+    let mut has_binary = false;
+    let rows = items
+        .into_iter()
+        .take(max_rows)
+        .map(|v| {
+            let (cell, _, binary) = cell_of(&v);
+            has_binary |= binary;
+            vec![cell]
+        })
+        .collect();
+    let mut column = ColumnMeta::simple(column_name, type_name, true);
+    column.binary = has_binary;
     StatementResult::rows(sql, vec![column], rows, truncated)
 }
 
@@ -222,33 +238,45 @@ fn field_value_result(sql: &str, pairs: Vec<(RedisValue, RedisValue)>, max_rows:
     let value_type = pairs
         .iter()
         .find_map(|(_, v)| {
-            let (_, t) = cell_of(v);
+            let (_, t, _) = cell_of(v);
             (t != "NULL").then_some(t)
         })
         .unwrap_or("STRING");
+    let mut field_binary = false;
+    let mut value_binary = false;
     let rows = pairs
         .into_iter()
         .take(max_rows)
-        .map(|(f, v)| vec![cell_of(&f).0, cell_of(&v).0])
+        .map(|(f, v)| {
+            let (fc, _, fb) = cell_of(&f);
+            let (vc, _, vb) = cell_of(&v);
+            field_binary |= fb;
+            value_binary |= vb;
+            vec![fc, vc]
+        })
         .collect();
-    let columns = vec![
-        ColumnMeta::simple("field", "STRING", true),
-        ColumnMeta::simple("value", value_type, true),
-    ];
-    StatementResult::rows(sql, columns, rows, truncated)
+    let mut field_col = ColumnMeta::simple("field", "STRING", true);
+    field_col.binary = field_binary;
+    let mut value_col = ColumnMeta::simple("value", value_type, true);
+    value_col.binary = value_binary;
+    StatementResult::rows(sql, vec![field_col, value_col], rows, truncated)
 }
 
 fn member_score_result(sql: &str, pairs: Vec<(RedisValue, RedisValue)>, max_rows: usize) -> StatementResult {
     let truncated = pairs.len() > max_rows;
+    let mut member_binary = false;
     let rows = pairs
         .into_iter()
         .take(max_rows)
-        .map(|(member, score)| vec![cell_of(&member).0, score_cell(&score)])
+        .map(|(member, score)| {
+            let (mc, _, mb) = cell_of(&member);
+            member_binary |= mb;
+            vec![mc, score_cell(&score)]
+        })
         .collect();
-    let columns = vec![
-        ColumnMeta::simple("member", "STRING", true),
-        ColumnMeta::simple("score", "DOUBLE", true),
-    ];
+    let mut member_col = ColumnMeta::simple("member", "STRING", true);
+    member_col.binary = member_binary;
+    let columns = vec![member_col, ColumnMeta::simple("score", "DOUBLE", true)];
     StatementResult::rows(sql, columns, rows, truncated)
 }
 
@@ -266,8 +294,9 @@ fn generic_array_result(sql: &str, items: Vec<RedisValue>, max_rows: usize) -> S
 }
 
 fn scalar_result(sql: &str, value: &RedisValue) -> StatementResult {
-    let (cell, type_name) = cell_of(value);
-    let column = ColumnMeta::simple("value", type_name, true);
+    let (cell, type_name, binary) = cell_of(value);
+    let mut column = ColumnMeta::simple("value", type_name, true);
+    column.binary = binary;
     StatementResult::rows(sql, vec![column], vec![vec![cell]], false)
 }
 
@@ -313,7 +342,7 @@ fn scan_results(sql: &str, command: &str, value: RedisValue, max_rows: usize) ->
     let items_value = parts.pop().expect("checked len == 2");
     let cursor_value = parts.pop().expect("checked len == 2");
 
-    let (cursor_cell, cursor_type) = cell_of(&cursor_value);
+    let (cursor_cell, cursor_type, _) = cell_of(&cursor_value);
     let cursor_result = StatementResult::rows(
         sql,
         vec![ColumnMeta::simple("cursor", cursor_type, true)],
@@ -609,6 +638,17 @@ mod tests {
         let value = RedisValue::BulkString(vec![0xff, 0x00, 0xab]);
         let r = to_results("GET k", &parts(&["GET", "k"]), value, 500);
         assert_eq!(r[0].rows[0][0], json!("0xFF00AB"));
+        assert_eq!(r[0].columns[0].type_name, "BLOB");
+        assert!(r[0].columns[0].binary);
+    }
+
+    #[test]
+    fn binary_hash_value_marks_value_column_binary_without_locking_field() {
+        let value = RedisValue::Array(vec![bulk("bin_field"), RedisValue::BulkString(vec![0x80, 0xff])]);
+        let r = to_results("HGETALL h", &parts(&["HGETALL", "h"]), value, 500);
+        assert!(!r[0].columns[0].binary);
+        assert!(r[0].columns[1].binary);
+        assert_eq!(r[0].columns[1].type_name, "BLOB");
     }
 
     #[test]

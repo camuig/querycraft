@@ -193,7 +193,7 @@ describe("buildStatements — INSERT", () => {
     });
   });
 
-  it("completely empty new row", () => {
+  it("completely empty new row uses dialect-appropriate empty INSERT", () => {
     const t0 = new ChangeTracker(rows, columns, pk, "mysql");
     const { tracker: t1 } = t0.insertRow();
     const stmts = t1.buildStatements("db", "t");
@@ -202,6 +202,22 @@ describe("buildStatements — INSERT", () => {
       sql: "INSERT INTO `db`.`t` () VALUES ()",
       params: [],
     });
+
+    for (const kind of ["postgres", "sqlite", "mssql"] as const) {
+      const pgTracker = new ChangeTracker(rows, columns, pk, kind).insertRow().tracker;
+      expect(pgTracker.buildStatements("db", "t")).toEqual([
+        { sql: 'INSERT INTO "db"."t" DEFAULT VALUES', params: [] },
+      ]);
+    }
+  });
+
+  it("preserves explicit NULL when set on a new row", () => {
+    const t0 = new ChangeTracker(rows, columns, pk, "postgres");
+    const { tracker: t1, rowIndex } = t0.insertRow();
+    const t2 = t1.setCell(rowIndex, 1, null);
+    expect(t2.buildStatements("db", "t")).toEqual([
+      { sql: 'INSERT INTO "db"."t" ("name") VALUES (?)', params: [null] },
+    ]);
   });
 });
 

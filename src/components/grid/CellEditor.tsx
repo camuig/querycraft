@@ -1,6 +1,7 @@
 import type { CSSProperties, FocusEvent, KeyboardEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CellValue, ColumnMeta } from "../../api/types";
+import { coerceCellInput } from "../../lib/format";
 import { NO_AUTOCORRECT } from "../../lib/inputProps";
 import { temporalKind } from "../../lib/temporal";
 import { TemporalPicker } from "./TemporalPicker";
@@ -39,14 +40,9 @@ export function CellEditor({ meta, initialValue, style, onCommit, onCancel }: Ce
       if (doneRef.current) return;
       doneRef.current = true;
       const raw = override ?? textRef.current;
-      if (kind) {
-        const trimmed = raw.trim();
-        onCommit(trimmed === "" ? null : trimmed, advance);
-      } else {
-        onCommit(raw, advance);
-      }
+      onCommit(coerceCellInput(raw, meta.typeName, Boolean(kind)), advance);
     },
-    [kind, onCommit],
+    [kind, meta.typeName, onCommit],
   );
 
   const cancel = useCallback(() => {

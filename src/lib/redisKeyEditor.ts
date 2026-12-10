@@ -80,13 +80,13 @@ export function withListIndexColumn(
 
 export type BuildKeyStatementsResult = { ok: true; statements: ParamStatement[] } | { ok: false; error: string };
 
-function isBlank(v: CellValue): boolean {
-  return v === null || (typeof v === "string" && v.trim() === "");
+function isMissing(v: CellValue): boolean {
+  return v === null;
 }
 
-/** A cell value required to be present (used as a field/member/element/value argument). */
+/** A cell value required to be present (used as a field/member/element/value argument). Empty strings are allowed. */
 function requireCell(v: CellValue, message: string): CellValue {
-  if (isBlank(v)) throw new Error(message);
+  if (isMissing(v)) throw new Error(message);
   return v;
 }
 

@@ -56,20 +56,21 @@ export const useExplorerStore = create<ExplorerState>()((set, get) => {
     key: string,
     force: boolean,
     fetcher: () => Promise<T>,
+    statusKey = key,
   ): Promise<T> {
     const state = get();
     const existing = (state[bucket] as Record<string, T>)[key];
     if (existing && !force) return existing;
-    set((s) => ({ loading: { ...s.loading, [key]: true }, errors: omit(s.errors, key) }));
+    set((s) => ({ loading: { ...s.loading, [statusKey]: true }, errors: omit(s.errors, statusKey) }));
     try {
       const data = await fetcher();
       set((s) => ({
         [bucket]: { ...(s[bucket] as Record<string, T>), [key]: data },
-        loading: omit(s.loading, key),
+        loading: omit(s.loading, statusKey),
       }));
       return data;
     } catch (e) {
-      set((s) => ({ loading: omit(s.loading, key), errors: { ...s.errors, [key]: String(e) } }));
+      set((s) => ({ loading: omit(s.loading, statusKey), errors: { ...s.errors, [statusKey]: String(e) } }));
       throw e;
     }
   }
@@ -93,10 +94,14 @@ export const useExplorerStore = create<ExplorerState>()((set, get) => {
     loadTables: (cid, db, force = false) => cached("tables", dbKey(cid, db), force, () => api.listTables(cid, db)),
     loadColumns: (cid, db, t, force = false) =>
       cached("columns", tableKey(cid, db, t), force, () => api.listColumns(cid, db, t)),
-    loadIndexes: (cid, db, t, force = false) =>
-      cached("indexes", tableKey(cid, db, t), force, () => api.listIndexes(cid, db, t)),
-    loadForeignKeys: (cid, db, t, force = false) =>
-      cached("foreignKeys", tableKey(cid, db, t), force, () => api.listForeignKeys(cid, db, t)),
+    loadIndexes: (cid, db, t, force = false) => {
+      const tKey = tableKey(cid, db, t);
+      return cached("indexes", tKey, force, () => api.listIndexes(cid, db, t), `${tKey}#indexes`);
+    },
+    loadForeignKeys: (cid, db, t, force = false) => {
+      const tKey = tableKey(cid, db, t);
+      return cached("foreignKeys", tKey, force, () => api.listForeignKeys(cid, db, t), `${tKey}#fks`);
+    },
     loadKeys: (cid, db, pattern, force = false) =>
       cached("keys", keysKey(cid, db, pattern), force, () => api.listKeys(cid, db, pattern, KEYS_LIMIT)),
 

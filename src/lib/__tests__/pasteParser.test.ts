@@ -47,6 +47,11 @@ describe("parseClipboardTable", () => {
     expect(detectDelimiter(["", "a\tb"])).toBe("\t");
     expect(detectDelimiter(["plain"])).toBeNull();
   });
+
+  it("does not split a single-line JSON payload on commas or semicolons", () => {
+    expect(parseClipboardTable('{"a": 1, "b": "x;y"}')).toEqual([['{"a": 1, "b": "x;y"}']]);
+    expect(parseClipboardTable("[1, 2, 3]")).toEqual([["[1, 2, 3]"]]);
+  });
 });
 
 describe("expandToRange", () => {

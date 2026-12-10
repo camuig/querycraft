@@ -256,14 +256,23 @@ export class ChangeTracker {
     }
 
     for (const rowIndex of inserts) {
+      const rowEdits = this.edited.get(rowIndex);
       const colNames: string[] = [];
       const values: CellValue[] = [];
       for (let c = 0; c < this.columns.length; c++) {
         const v = this.getValue(rowIndex, c);
-        if (v !== null) {
+        if (v !== null || rowEdits?.has(c)) {
           colNames.push(quoteIdent(this.columns[c].name, this.kind));
           values.push(v);
         }
+      }
+      if (colNames.length === 0) {
+        const emptySql =
+          this.kind === "mysql" || this.kind === "mariadb"
+            ? `INSERT INTO ${target} () VALUES ()`
+            : `INSERT INTO ${target} DEFAULT VALUES`;
+        statements.push({ sql: emptySql, params: [] });
+        continue;
       }
       const placeholders = values.map(() => "?").join(", ");
       statements.push({

@@ -107,7 +107,20 @@ describe("buildKeyStatements — string", () => {
     expect(result.statements).toHaveLength(1);
   });
 
-  it("rejects an empty value", () => {
+  it("allows an empty string value", () => {
+    const rows: CellValue[][] = [["hello"]];
+    const t = tracker(rows, columns).setCell(0, 0, "");
+    const result = buildKeyStatements("0", "k", "string", rows, t, columns);
+    expect(result).toEqual({
+      ok: true,
+      statements: [
+        { sql: "SELECT", params: ["0"] },
+        { sql: "SET", params: ["k", "", "KEEPTTL"] },
+      ],
+    });
+  });
+
+  it("rejects a null value", () => {
     const rows: CellValue[][] = [["hello"]];
     const t = tracker(rows, columns).setCell(0, 0, null);
     const result = buildKeyStatements("0", "k", "string", rows, t, columns);
@@ -284,11 +297,18 @@ describe("buildKeyStatements — set", () => {
     expect(result.statements.slice(1)).toEqual([{ sql: "SADD", params: ["k", "c"] }]);
   });
 
-  it("rejects a blank member", () => {
+  it("allows an empty string member and rejects null", () => {
     const { tracker: t1, rowIndex } = tracker(rows, columns).insertRow();
-    const t2 = t1.setCell(rowIndex, 0, "");
-    const result = buildKeyStatements("0", "k", "set", rows, t2, columns);
-    expect(result).toEqual({ ok: false, error: "Member is required" });
+    const emptyRes = buildKeyStatements("0", "k", "set", rows, t1.setCell(rowIndex, 0, ""), columns);
+    expect(emptyRes).toEqual({
+      ok: true,
+      statements: [
+        { sql: "SELECT", params: ["0"] },
+        { sql: "SADD", params: ["k", ""] },
+      ],
+    });
+    const nullRes = buildKeyStatements("0", "k", "set", rows, t1.setCell(rowIndex, 0, null), columns);
+    expect(nullRes).toEqual({ ok: false, error: "Member is required" });
   });
 });
 

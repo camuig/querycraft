@@ -23,6 +23,7 @@ export function useExplorerTree() {
   const runtime = useConnectionsStore((s) => s.runtime);
   const connect = useConnectionsStore((s) => s.connect);
   const disconnect = useConnectionsStore((s) => s.disconnect);
+  const removeConnection = useConnectionsStore((s) => s.remove);
   const openConnectionDialog = useConnectionsStore((s) => s.openDialog);
 
   const explorer = useExplorerStore();
@@ -40,11 +41,18 @@ export function useExplorerTree() {
     return out;
   }, [connections, runtime]);
 
+  const runtimeErrors = useMemo(() => {
+    const out: Record<string, string | null> = {};
+    for (const c of connections) out[c.id] = runtime[c.id]?.error ?? null;
+    return out;
+  }, [connections, runtime]);
+
   const nodes = useMemo(
     () =>
       buildTree({
         connections,
         runtimeStatus,
+        runtimeErrors,
         databases: explorer.databases,
         tables: explorer.tables,
         columns: explorer.columns,
@@ -59,6 +67,7 @@ export function useExplorerTree() {
     [
       connections,
       runtimeStatus,
+      runtimeErrors,
       explorer.databases,
       explorer.tables,
       explorer.columns,
@@ -199,22 +208,61 @@ export function useExplorerTree() {
     [openTableData, openKeyData, handleToggleExpand],
   );
 
+  const reloadExpandedChildren = useCallback(
+    async (connectionId: string, databasesList?: string[]) => {
+      const state = useExplorerStore.getState();
+      const dbs = databasesList ?? state.databases[connectionId] ?? [];
+      const redis = isRedisConnection(connectionId);
+      const pattern = keyMatchPattern(state.filter);
+      await Promise.all(
+        dbs.map(async (db) => {
+          const dKey = dbKey(connectionId, db);
+          if (!state.expanded[dKey]) return;
+          if (redis) {
+            await state.loadKeys(connectionId, db, pattern, true).catch(() => undefined);
+            return;
+          }
+          const tableList = await state.loadTables(connectionId, db, true).catch(() => [] as { name: string }[]);
+          await Promise.all(
+            tableList.map(async (t) => {
+              const tKey = tableKey(connectionId, db, t.name);
+              if (!state.expanded[tKey]) return;
+              await state.loadColumns(connectionId, db, t.name, true).catch(() => undefined);
+              if (state.expanded[`${tKey}#indexes`]) {
+                await state.loadIndexes(connectionId, db, t.name, true).catch(() => undefined);
+              }
+              if (state.expanded[`${tKey}#fks`]) {
+                await state.loadForeignKeys(connectionId, db, t.name, true).catch(() => undefined);
+              }
+            }),
+          );
+        }),
+      );
+    },
+    [isRedisConnection],
+  );
+
+  const refreshConnection = useCallback(
+    async (connectionId: string) => {
+      explorer.invalidate(connectionId);
+      if (!explorer.expanded[connectionId]) return;
+      const dbs = await explorer.loadDatabases(connectionId, true).catch(() => [] as string[]);
+      await reloadExpandedChildren(connectionId, dbs);
+    },
+    [explorer, reloadExpandedChildren],
+  );
+
   const handleRefreshNode = useCallback(
     (node: TreeNode) => {
       switch (node.kind) {
         case "connection":
-          explorer.invalidate(node.connectionId);
-          if (explorer.expanded[node.connectionId]) void explorer.loadDatabases(node.connectionId, true);
+          void refreshConnection(node.connectionId);
           break;
         case "database": {
           const key = dbKey(node.connectionId, node.database!);
           explorer.invalidate(key);
           if (!explorer.expanded[key]) break;
-          if (isRedisConnection(node.connectionId)) {
-            void explorer.loadKeys(node.connectionId, node.database!, keyMatchPattern(explorer.filter), true);
-          } else {
-            void explorer.loadTables(node.connectionId, node.database!, true);
-          }
+          void reloadExpandedChildren(node.connectionId, [node.database!]);
           break;
         }
         case "group-keys": {
@@ -227,22 +275,29 @@ export function useExplorerTree() {
         case "view": {
           const key = tableKey(node.connectionId, node.database!, node.table!);
           explorer.invalidate(key);
-          if (explorer.expanded[key]) void explorer.loadColumns(node.connectionId, node.database!, node.table!, true);
+          if (explorer.expanded[key]) {
+            void explorer.loadColumns(node.connectionId, node.database!, node.table!, true);
+            if (explorer.expanded[`${key}#indexes`]) {
+              void explorer.loadIndexes(node.connectionId, node.database!, node.table!, true);
+            }
+            if (explorer.expanded[`${key}#fks`]) {
+              void explorer.loadForeignKeys(node.connectionId, node.database!, node.table!, true);
+            }
+          }
           break;
         }
         default:
           break;
       }
     },
-    [explorer, isRedisConnection],
+    [explorer, refreshConnection, reloadExpandedChildren],
   );
 
   const handleRefreshSelected = useCallback(() => {
     const cid = explorer.selectedConnectionId;
     if (!cid) return;
-    explorer.invalidate(cid);
-    if (explorer.expanded[cid]) void explorer.loadDatabases(cid, true);
-  }, [explorer]);
+    void refreshConnection(cid);
+  }, [explorer.selectedConnectionId, refreshConnection]);
 
   const handleConnect = useCallback(
     async (cid: string) => {
@@ -261,12 +316,24 @@ export function useExplorerTree() {
     async (cid: string) => {
       try {
         await disconnect(cid);
+      } catch (e) {
+        toast.error(e);
+      }
+    },
+    [disconnect],
+  );
+
+  const handleDeleteConnection = useCallback(
+    async (cid: string, label: string) => {
+      if (!window.confirm(`Delete connection "${label}"?`)) return;
+      try {
+        await removeConnection(cid);
         closeTabsForConnection(cid);
       } catch (e) {
         toast.error(e);
       }
     },
-    [disconnect, closeTabsForConnection],
+    [removeConnection, closeTabsForConnection],
   );
 
   const copyName = useCallback((name: string) => {
@@ -286,7 +353,7 @@ export function useExplorerTree() {
             "divider",
             { label: "Edit…", onClick: () => openConnectionDialog(node.connectionId) },
             { label: "Refresh", onClick: () => handleRefreshNode(node) },
-            { label: "Delete", onClick: () => openConnectionDialog(node.connectionId) },
+            { label: "Delete", onClick: () => void handleDeleteConnection(node.connectionId, node.label) },
           ];
         }
         case "database":
@@ -344,6 +411,7 @@ export function useExplorerTree() {
       openKeyData,
       openConnectionDialog,
       handleRefreshNode,
+      handleDeleteConnection,
       copyName,
       openTableData,
       openDdl,
