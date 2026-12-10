@@ -4,6 +4,23 @@ All notable changes to this project are documented in this file. Entries are gen
 [release-please](https://github.com/googleapis/release-please) from the Conventional Commits history, and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0](https://github.com/camuig/querycraft/compare/v0.6.0...v0.7.0) (2026-12-10)
+
+
+### Features
+
+* **connections:** add read-only mode, URL/DSN import, and profile duplication ([21de51e](https://github.com/camuig/querycraft/commit/21de51eefbe73deb2e85115b55a289377a4cfe85))
+* **editor:** add SQL formatter, schema autocomplete, manual transactions, EXPLAIN, and safety guard ([7816640](https://github.com/camuig/querycraft/commit/7816640b8153e07c1bd0f201e9d700a9afef329d))
+* **workspace:** add Quick Open, SQL generators, Explorer keyboard navigation, and UI polish ([b14048d](https://github.com/camuig/querycraft/commit/b14048d6cc0e0b3fb6e58ba000bc9ab14c785fac))
+* **workspace:** add tab persistence, history UI, value viewer, and grid tools ([a75fab4](https://github.com/camuig/querycraft/commit/a75fab47b8ae06260eabcb77f2910a0ab383b14d))
+
+
+### Bug Fixes
+
+* **connections:** preserve stored secrets when testing or editing profiles ([7f584c8](https://github.com/camuig/querycraft/commit/7f584c8b28d954a83c4538462c29869001133013))
+* **editor:** harden dialect SQL splitting and query cancellation ([866fc6d](https://github.com/camuig/querycraft/commit/866fc6d4bc86aedee425da4cb6a5c113815f180c))
+* **grid:** prevent data loss and fix typing, explorer, and redis bugs ([027fe0b](https://github.com/camuig/querycraft/commit/027fe0bb312d33a67cfb2a1253650b05920e9a71))
+
 ## [0.6.0](https://github.com/camuig/querycraft/compare/v0.5.2...v0.6.0) (2026-11-08)
 
 
