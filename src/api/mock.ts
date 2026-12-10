@@ -439,6 +439,8 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
       return connections as T;
     case "save_connection": {
       const input = args.input as ConnectionInput;
+      const existing = input.id ? connections.find((c) => c.id === input.id) : undefined;
+      const sameSshAuth = existing?.ssh != null && input.ssh != null && existing.ssh.auth === input.ssh.auth;
       const saved: ConnectionConfig = {
         id: input.id ?? `mock-${Date.now()}`,
         name: input.name,
@@ -453,8 +455,12 @@ export async function mockInvoke<T>(cmd: string, args: Record<string, unknown> =
         color: input.color,
         path: input.path,
         ssh: input.ssh,
-        hasPassword: input.savePassword && !!input.password,
-        hasSshSecret: input.savePassword && !!input.sshSecret,
+        hasPassword: input.savePassword && (!!input.password || (existing?.hasPassword ?? false)),
+        hasSshSecret:
+          input.ssh !== null &&
+          input.ssh.auth !== "agent" &&
+          input.savePassword &&
+          (!!input.sshSecret || (sameSshAuth && (existing?.hasSshSecret ?? false))),
         aiAccess: input.aiAccess,
       };
       connections = connections.some((c) => c.id === saved.id)

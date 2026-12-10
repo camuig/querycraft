@@ -144,8 +144,9 @@ pub struct ConnectionConfig {
     pub color: Option<String>,
     pub path: Option<String>,
     pub ssh: Option<SshConfig>,
+    /// Whether the database password is saved in the keyring or kept for this session.
     pub has_password: bool,
-    /// Whether the SSH password / passphrase is saved in the keyring.
+    /// Whether the SSH password / passphrase is saved in the keyring or kept for this session.
     pub has_ssh_secret: bool,
     pub ai_access: AiAccess,
 }
@@ -292,8 +293,9 @@ impl ConnectionStore {
             color: stored.color.clone(),
             path: stored.path.clone(),
             ssh: stored.ssh.clone(),
-            has_password: self.secrets.get(&Secret::Password.account(&stored.id)).is_some(),
-            has_ssh_secret: stored.ssh.is_some() && self.secrets.get(&Secret::Ssh.account(&stored.id)).is_some(),
+            has_password: self.get_secret(&stored.id, Secret::Password).is_some(),
+            has_ssh_secret: stored.ssh.as_ref().is_some_and(|s| s.auth != SshAuth::Agent)
+                && self.get_secret(&stored.id, Secret::Ssh).is_some(),
             ai_access: stored.ai_access,
         }
     }
@@ -353,22 +355,32 @@ impl ConnectionStore {
             ai_access: input.ai_access,
         };
 
-        {
+        let previous_ssh_auth = {
             let mut connections = self.connections.lock();
             if let Some(existing) = connections.iter_mut().find(|c| c.id == id) {
+                let prev_auth = existing.ssh.as_ref().map(|s| s.auth);
                 *existing = stored.clone();
+                self.persist(&connections)?;
+                prev_auth
             } else {
                 connections.push(stored.clone());
+                self.persist(&connections)?;
+                None
             }
-            self.persist(&connections)?;
-        }
+        };
 
         self.store_secret(&Secret::Password.account(&id), input.password, input.save_password)?;
         let ssh_account = Secret::Ssh.account(&id);
-        if stored.ssh.is_some() {
-            self.store_secret(&ssh_account, input.ssh_secret, input.save_password)?;
+        if let Some(ssh) = stored.ssh.as_ref().filter(|s| s.auth != SshAuth::Agent) {
+            let auth_changed = previous_ssh_auth.is_some() && previous_ssh_auth != Some(ssh.auth);
+            if input.ssh_secret.is_none() && auth_changed {
+                self.secrets.delete(&ssh_account)?;
+                self.session_passwords.lock().remove(&ssh_account);
+            } else {
+                self.store_secret(&ssh_account, input.ssh_secret, input.save_password)?;
+            }
         } else {
-            // The tunnel was switched off: its secret is no longer needed anywhere.
+            // The tunnel was switched off or uses the SSH agent: its secret is no longer needed anywhere.
             self.secrets.delete(&ssh_account)?;
             self.session_passwords.lock().remove(&ssh_account);
         }
@@ -406,6 +418,35 @@ impl ConnectionStore {
         }
     }
 
+    /// Resolves credentials for testing a connection: newly typed secrets take precedence,
+    /// while omitted secrets fall back to stored or session secrets for an existing `input.id`.
+    pub fn resolve_credentials(&self, input: &ConnectionInput) -> Credentials {
+        let existing_id = input.id.as_deref();
+        let password = input
+            .password
+            .clone()
+            .or_else(|| existing_id.and_then(|id| self.get_secret(id, Secret::Password)));
+
+        let ssh_secret = match input.ssh.as_ref() {
+            Some(ssh) if ssh.auth != SshAuth::Agent => input.ssh_secret.clone().or_else(|| {
+                let id = existing_id?;
+                let stored_auth = self
+                    .connections
+                    .lock()
+                    .iter()
+                    .find(|c| c.id == id)
+                    .and_then(|c| c.ssh.as_ref())
+                    .map(|s| s.auth);
+                (stored_auth == Some(ssh.auth))
+                    .then(|| self.get_secret(id, Secret::Ssh))
+                    .flatten()
+            }),
+            _ => None,
+        };
+
+        Credentials { password, ssh_secret }
+    }
+
     /// The secret store backing this connection store. Reused by the AI
     /// assistant module for provider API keys (account `ai/<providerId>`) so
     /// there is only ever one writer of the dev-build secrets file.
@@ -435,9 +476,69 @@ pub struct StoredConnectionView {
 }
 
 #[cfg(test)]
+impl ConnectionStore {
+    fn for_test(dir: &std::path::Path) -> Self {
+        fs::create_dir_all(dir).unwrap();
+        Self {
+            file_path: dir.join(CONNECTIONS_FILE),
+            connections: Mutex::new(Vec::new()),
+            secrets: SecretStore::file(dir.join("secrets.json")),
+            session_passwords: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
-    use super::{AiAccess, Secret, SshAuth, StoredConnection};
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::{AiAccess, ConnectionInput, ConnectionStore, Secret, SshAuth, SshConfig, StoredConnection};
     use crate::db::DbKind;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("querycraft-conn-{label}-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn base_input(id: Option<&str>) -> ConnectionInput {
+        ConnectionInput {
+            id: id.map(str::to_string),
+            name: "prod".to_string(),
+            kind: DbKind::Postgres,
+            host: "db1.example.com".to_string(),
+            port: 5432,
+            user: "app".to_string(),
+            password: Some("db-secret".to_string()),
+            save_password: true,
+            database: Some("shop".to_string()),
+            ssl: false,
+            ssl_verify: true,
+            ssl_ca_path: None,
+            color: None,
+            path: None,
+            ssh: Some(SshConfig {
+                host: "bastion.example.com".to_string(),
+                port: 22,
+                user: "deploy".to_string(),
+                auth: SshAuth::Password,
+                key_path: None,
+            }),
+            ssh_secret: Some("ssh-secret".to_string()),
+            ai_access: AiAccess::Schema,
+        }
+    }
 
     #[test]
     fn stored_connection_without_kind_is_mysql() {
@@ -535,5 +636,222 @@ mod tests {
             "savePassword":false,"database":null,"ssl":false,"color":null,"aiAccess":"query"}"#;
         let input: super::ConnectionInput = serde_json::from_str(json).unwrap();
         assert_eq!(input.ai_access, AiAccess::Query);
+    }
+
+    #[test]
+    fn save_keeps_saved_password_and_ssh_secret_when_editing_host() {
+        let dir = TempDir::new("edit-host");
+        let store = ConnectionStore::for_test(&dir.0);
+
+        let created = store.save(base_input(None)).unwrap();
+        assert!(created.has_password);
+        assert!(created.has_ssh_secret);
+
+        let mut edit = base_input(Some(&created.id));
+        edit.host = "db2.example.com".to_string();
+        edit.password = None;
+        edit.ssh_secret = None;
+        let updated = store.save(edit).unwrap();
+
+        assert_eq!(updated.host, "db2.example.com");
+        assert!(updated.has_password);
+        assert!(updated.has_ssh_secret);
+        let creds = store.get_credentials(&created.id);
+        assert_eq!(creds.password.as_deref(), Some("db-secret"));
+        assert_eq!(creds.ssh_secret.as_deref(), Some("ssh-secret"));
+    }
+
+    #[test]
+    fn resolve_credentials_falls_back_to_saved_secrets_for_existing_connection() {
+        let dir = TempDir::new("resolve-saved");
+        let store = ConnectionStore::for_test(&dir.0);
+        let created = store.save(base_input(None)).unwrap();
+
+        let mut test_input = base_input(Some(&created.id));
+        test_input.host = "db2.example.com".to_string();
+        test_input.password = None;
+        test_input.ssh_secret = None;
+
+        let creds = store.resolve_credentials(&test_input);
+        assert_eq!(creds.password.as_deref(), Some("db-secret"));
+        assert_eq!(creds.ssh_secret.as_deref(), Some("ssh-secret"));
+    }
+
+    #[test]
+    fn resolve_credentials_falls_back_to_session_secrets() {
+        let dir = TempDir::new("resolve-session");
+        let store = ConnectionStore::for_test(&dir.0);
+
+        let mut create = base_input(None);
+        create.save_password = false;
+        let created = store.save(create).unwrap();
+
+        assert!(created.has_password);
+        assert!(created.has_ssh_secret);
+
+        let mut test_input = base_input(Some(&created.id));
+        test_input.host = "db2.example.com".to_string();
+        test_input.password = None;
+        test_input.ssh_secret = None;
+        test_input.save_password = false;
+
+        let creds = store.resolve_credentials(&test_input);
+        assert_eq!(creds.password.as_deref(), Some("db-secret"));
+        assert_eq!(creds.ssh_secret.as_deref(), Some("ssh-secret"));
+
+        let updated = store.save(test_input).unwrap();
+        assert!(updated.has_password);
+        assert!(updated.has_ssh_secret);
+        assert_eq!(
+            store.get_credentials(&created.id).password.as_deref(),
+            Some("db-secret")
+        );
+    }
+
+    #[test]
+    fn resolve_credentials_prefers_newly_typed_secrets_over_stored_ones() {
+        let dir = TempDir::new("resolve-override");
+        let store = ConnectionStore::for_test(&dir.0);
+        let created = store.save(base_input(None)).unwrap();
+
+        let mut test_input = base_input(Some(&created.id));
+        test_input.password = Some("new-db".to_string());
+        test_input.ssh_secret = Some("new-ssh".to_string());
+
+        let creds = store.resolve_credentials(&test_input);
+        assert_eq!(creds.password.as_deref(), Some("new-db"));
+        assert_eq!(creds.ssh_secret.as_deref(), Some("new-ssh"));
+
+        let stored = store.get_credentials(&created.id);
+        assert_eq!(stored.password.as_deref(), Some("db-secret"));
+        assert_eq!(stored.ssh_secret.as_deref(), Some("ssh-secret"));
+    }
+
+    #[test]
+    fn resolve_credentials_does_not_reuse_ssh_secret_across_auth_mode_change() {
+        let dir = TempDir::new("resolve-auth-change");
+        let store = ConnectionStore::for_test(&dir.0);
+        let created = store.save(base_input(None)).unwrap();
+
+        let mut to_key = base_input(Some(&created.id));
+        to_key.password = None;
+        to_key.ssh_secret = None;
+        to_key.ssh = Some(SshConfig {
+            host: "bastion.example.com".to_string(),
+            port: 22,
+            user: "deploy".to_string(),
+            auth: SshAuth::Key,
+            key_path: Some("~/.ssh/id_ed25519".to_string()),
+        });
+        let key_creds = store.resolve_credentials(&to_key);
+        assert_eq!(key_creds.password.as_deref(), Some("db-secret"));
+        assert_eq!(key_creds.ssh_secret, None);
+
+        let mut to_agent = to_key;
+        to_agent.ssh = Some(SshConfig {
+            host: "bastion.example.com".to_string(),
+            port: 22,
+            user: "deploy".to_string(),
+            auth: SshAuth::Agent,
+            key_path: None,
+        });
+        let agent_creds = store.resolve_credentials(&to_agent);
+        assert_eq!(agent_creds.password.as_deref(), Some("db-secret"));
+        assert_eq!(agent_creds.ssh_secret, None);
+    }
+
+    #[test]
+    fn resolve_credentials_ignores_store_for_new_connection() {
+        let dir = TempDir::new("resolve-new");
+        let store = ConnectionStore::for_test(&dir.0);
+        store.save(base_input(None)).unwrap();
+
+        let mut new_input = base_input(None);
+        new_input.password = None;
+        new_input.ssh_secret = None;
+        let creds = store.resolve_credentials(&new_input);
+        assert_eq!(creds.password, None);
+        assert_eq!(creds.ssh_secret, None);
+    }
+
+    #[test]
+    fn save_clears_saved_password_when_save_password_is_unchecked() {
+        let dir = TempDir::new("clear-password");
+        let store = ConnectionStore::for_test(&dir.0);
+        let created = store.save(base_input(None)).unwrap();
+        assert!(created.has_password);
+
+        let mut edit = base_input(Some(&created.id));
+        edit.password = None;
+        edit.ssh_secret = None;
+        edit.save_password = false;
+        let updated = store.save(edit).unwrap();
+
+        assert!(!updated.has_password);
+        assert!(!updated.has_ssh_secret);
+        let creds = store.get_credentials(&created.id);
+        assert_eq!(creds.password, None);
+        assert_eq!(creds.ssh_secret, None);
+    }
+
+    #[test]
+    fn save_clears_stale_ssh_secret_when_auth_mode_changes_or_tunnel_disabled() {
+        let dir = TempDir::new("clear-ssh-secret");
+        let store = ConnectionStore::for_test(&dir.0);
+        let created = store.save(base_input(None)).unwrap();
+
+        let mut to_key = base_input(Some(&created.id));
+        to_key.password = None;
+        to_key.ssh_secret = None;
+        to_key.ssh = Some(SshConfig {
+            host: "bastion.example.com".to_string(),
+            port: 22,
+            user: "deploy".to_string(),
+            auth: SshAuth::Key,
+            key_path: Some("~/.ssh/id_ed25519".to_string()),
+        });
+        let updated = store.save(to_key).unwrap();
+        assert!(!updated.has_ssh_secret);
+        assert_eq!(store.get_credentials(&created.id).ssh_secret, None);
+
+        let mut with_passphrase = base_input(Some(&created.id));
+        with_passphrase.password = None;
+        with_passphrase.ssh = Some(SshConfig {
+            host: "bastion.example.com".to_string(),
+            port: 22,
+            user: "deploy".to_string(),
+            auth: SshAuth::Key,
+            key_path: Some("~/.ssh/id_ed25519".to_string()),
+        });
+        with_passphrase.ssh_secret = Some("passphrase".to_string());
+        let updated = store.save(with_passphrase).unwrap();
+        assert!(updated.has_ssh_secret);
+
+        let mut to_agent = base_input(Some(&created.id));
+        to_agent.password = None;
+        to_agent.ssh_secret = None;
+        to_agent.ssh = Some(SshConfig {
+            host: "bastion.example.com".to_string(),
+            port: 22,
+            user: "deploy".to_string(),
+            auth: SshAuth::Agent,
+            key_path: None,
+        });
+        let updated = store.save(to_agent).unwrap();
+        assert!(!updated.has_ssh_secret);
+        assert_eq!(store.get_credentials(&created.id).ssh_secret, None);
+
+        let mut re_added = base_input(Some(&created.id));
+        re_added.password = None;
+        let updated = store.save(re_added).unwrap();
+        assert!(updated.has_ssh_secret);
+
+        let mut disabled = base_input(Some(&created.id));
+        disabled.password = None;
+        disabled.ssh = None;
+        disabled.ssh_secret = None;
+        let updated = store.save(disabled).unwrap();
+        assert!(!updated.has_ssh_secret);
+        assert_eq!(store.get_credentials(&created.id).ssh_secret, None);
     }
 }

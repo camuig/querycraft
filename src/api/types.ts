@@ -79,9 +79,9 @@ export interface ConnectionConfig {
   path: string | null;
   /** SSH tunnel; null connects directly. */
   ssh: SshConfig | null;
-  /** Whether a password is saved in the keyring. */
+  /** Whether a password is saved in the keyring or kept for this session. */
   hasPassword: boolean;
-  /** Whether the SSH password / key passphrase is saved in the keyring. */
+  /** Whether the SSH password / key passphrase is saved in the keyring or kept for this session. */
   hasSshSecret: boolean;
   /** How much this connection may share with the AI assistant. */
   aiAccess: AiAccess;

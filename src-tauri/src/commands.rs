@@ -35,10 +35,12 @@ pub async fn delete_connection(state: State<'_, AppState>, id: String) -> AppRes
     state.connections.delete(&id)
 }
 
-/// Tests a connection without saving it.
+/// Tests a connection without saving it. For an existing connection (`input.id` set),
+/// an omitted password or SSH secret falls back to the stored secret.
 #[tauri::command]
-pub async fn test_connection(input: ConnectionInput) -> AppResult<ServerInfo> {
-    ConnectionManager::test_connection(&input.to_view(), input.credentials()).await
+pub async fn test_connection(state: State<'_, AppState>, input: ConnectionInput) -> AppResult<ServerInfo> {
+    let credentials = state.connections.resolve_credentials(&input);
+    ConnectionManager::test_connection(&input.to_view(), credentials).await
 }
 
 /// Opens the driver for a connection (required before any queries).

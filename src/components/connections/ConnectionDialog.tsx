@@ -43,6 +43,8 @@ export function ConnectionDialog() {
   const closeDialog = useConnectionsStore((s) => s.closeDialog);
   const save = useConnectionsStore((s) => s.save);
   const remove = useConnectionsStore((s) => s.remove);
+  const connect = useConnectionsStore((s) => s.connect);
+  const disconnect = useConnectionsStore((s) => s.disconnect);
   const closeTabsForConnection = useTabsStore((s) => s.closeTabsForConnection);
 
   const editingConfig = useConnectionsStore((s) =>
@@ -161,8 +163,18 @@ export function ConnectionDialog() {
     if (!input) return;
     setSaving(true);
     try {
-      await save(input);
+      const wasConnected =
+        !isNew && input.id !== null && useConnectionsStore.getState().runtime[input.id]?.status === "connected";
+      const saved = await save(input);
       closeDialog();
+      if (wasConnected) {
+        try {
+          await disconnect(saved.id);
+          await connect(saved.id);
+        } catch (reconnectErr) {
+          toast.error(reconnectErr);
+        }
+      }
     } catch (e2) {
       toast.error(e2);
     } finally {
@@ -463,7 +475,11 @@ export function ConnectionDialog() {
                           id="conn-ssh-password"
                           {...NO_AUTOCORRECT}
                           type="password"
-                          placeholder={!isNew && editingConfig?.hasSshSecret ? "••••••••" : undefined}
+                          placeholder={
+                            !isNew && editingConfig?.hasSshSecret && editingConfig.ssh?.auth === form.sshAuth
+                              ? "••••••••"
+                              : undefined
+                          }
                           value={form.sshSecret}
                           onChange={(e) => setForm((f) => ({ ...f, sshSecret: e.target.value }))}
                         />
@@ -491,7 +507,11 @@ export function ConnectionDialog() {
                           id="conn-ssh-passphrase"
                           {...NO_AUTOCORRECT}
                           type="password"
-                          placeholder={!isNew && editingConfig?.hasSshSecret ? "••••••••" : undefined}
+                          placeholder={
+                            !isNew && editingConfig?.hasSshSecret && editingConfig.ssh?.auth === form.sshAuth
+                              ? "••••••••"
+                              : undefined
+                          }
                           value={form.sshSecret}
                           onChange={(e) => setForm((f) => ({ ...f, sshSecret: e.target.value }))}
                         />
