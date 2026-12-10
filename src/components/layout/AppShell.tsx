@@ -6,6 +6,7 @@ import { Toasts } from "../common/Toasts";
 import { ConnectionDialog } from "../connections/ConnectionDialog";
 import { ExplorerPanel } from "../explorer/ExplorerPanel";
 import { HistoryDialog } from "../history/HistoryDialog";
+import { QuickOpenDialog } from "../search/QuickOpenDialog";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import { StatusBar } from "./StatusBar";
 import { TabContent } from "./TabContent";
@@ -18,6 +19,7 @@ export function AppShell() {
   const dialog = useConnectionsStore((s) => s.dialog);
   const settingsOpen = useSettingsStore((s) => s.dialogOpen);
   const historyOpen = useSettingsStore((s) => s.historyOpen);
+  const quickOpenOpen = useSettingsStore((s) => s.quickOpenOpen);
   const explorerOpen = useSettingsStore((s) => s.explorerOpen);
   const explorerWidth = useSettingsStore((s) => s.explorerWidth);
   const setExplorerWidth = useSettingsStore((s) => s.setExplorerWidth);
@@ -66,6 +68,7 @@ export function AppShell() {
       {dialog !== null && <ConnectionDialog />}
       {settingsOpen && <SettingsDialog />}
       {historyOpen && <HistoryDialog />}
+      {quickOpenOpen && <QuickOpenDialog />}
       <Toasts />
     </div>
   );

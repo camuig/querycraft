@@ -106,6 +106,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &PredefinedMenuItem::copy(app, None)?,
             &PredefinedMenuItem::paste(app, None)?,
             &PredefinedMenuItem::select_all(app, None)?,
+            &sep(app)?,
+            &item(app, "formatSql", "Format SQL", accel("Cmd+Alt+L", "Ctrl+Alt+L"))?,
         ],
     )?;
     menu.append(&edit)?;
@@ -130,6 +132,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         &sep(app)?,
         &item(app, "refresh", "Refresh", accel("Cmd+R", "Ctrl+F5"))?,
         &item(app, "focusExplorer", "Database Explorer", accel("Cmd+1", "Alt+1"))?,
+        &item(app, "openQuickOpen", "Search Everywhere…", Some("CmdOrCtrl+K"))?,
         &item(app, "openHistory", "Query History…", accel("Cmd+Alt+E", "Ctrl+Alt+E"))?,
         &sep(app)?,
         &item(app, "nextTab", "Next Tab", accel("Cmd+Shift+]", "Alt+Right"))?,
@@ -148,6 +151,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         &[
             &item(app, "executeStatement", "Execute", None)?,
             &item(app, "executeScript", "Execute Script", Some("CmdOrCtrl+Shift+Enter"))?,
+            &item(app, "explainStatement", "Explain Query", None)?,
             &item(app, "cancelQuery", "Cancel Running Query", Some("CmdOrCtrl+F2"))?,
         ],
     )?;

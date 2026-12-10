@@ -3,7 +3,7 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { dialectFor } from "../../lib/dialect";
 import { keyMatchPattern, keyPreviewCommand } from "../../lib/redisCommands";
-import { buildSelect } from "../../lib/sqlBuilder";
+import { buildSelect, qualify, quoteIdent } from "../../lib/sqlBuilder";
 import { type ConnectionStatus, useConnectionsStore } from "../../store/connectionsStore";
 import { dbKey, tableKey, useExplorerStore } from "../../store/explorerStore";
 import { useTabsStore } from "../../store/tabsStore";
@@ -23,6 +23,7 @@ export function useExplorerTree() {
   const runtime = useConnectionsStore((s) => s.runtime);
   const connect = useConnectionsStore((s) => s.connect);
   const disconnect = useConnectionsStore((s) => s.disconnect);
+  const saveConnection = useConnectionsStore((s) => s.save);
   const removeConnection = useConnectionsStore((s) => s.remove);
   const openConnectionDialog = useConnectionsStore((s) => s.openDialog);
 
@@ -336,6 +337,74 @@ export function useExplorerTree() {
     [removeConnection, closeTabsForConnection],
   );
 
+  const handleDuplicateConnection = useCallback(
+    async (cid: string) => {
+      const src = connections.find((c) => c.id === cid);
+      if (!src) return;
+      try {
+        const created = await saveConnection({
+          id: null,
+          name: `${src.name} (copy)`,
+          kind: src.kind,
+          host: src.host,
+          port: src.port,
+          user: src.user,
+          password: null,
+          savePassword: true,
+          database: src.database,
+          ssl: src.ssl,
+          sslVerify: src.sslVerify,
+          sslCaPath: src.sslCaPath,
+          color: src.color,
+          path: src.path,
+          ssh: src.ssh,
+          sshSecret: null,
+          aiAccess: src.aiAccess,
+          readOnly: src.readOnly,
+        });
+        openConnectionDialog(created.id);
+      } catch (e) {
+        toast.error(e);
+      }
+    },
+    [connections, saveConnection, openConnectionDialog],
+  );
+
+  const generateTableSql = useCallback(
+    async (kindType: "select" | "insert" | "update" | "delete", cid: string, db: string, table: string) => {
+      const nodeKind = connections.find((c) => c.id === cid)?.kind ?? "mysql";
+      if (kindType === "select") {
+        openConsole(cid, db, `${buildSelect({ database: db, table, kind: nodeKind, limit: 500 })};`);
+        return;
+      }
+      try {
+        const cols = await explorer.loadColumns(cid, db, table);
+        const target = qualify(db, table, nodeKind);
+        const colNames = cols.map((c) => quoteIdent(c.name, nodeKind));
+        const pks = cols.filter((c) => c.key === "PRI");
+        const whereClause =
+          pks.length > 0
+            ? pks.map((c) => `${quoteIdent(c.name, nodeKind)} = ?`).join(" AND ")
+            : `${quoteIdent(cols[0]?.name ?? "id", nodeKind)} = ?`;
+        let sql = "";
+        if (kindType === "insert") {
+          const vals = cols.map(() => "?").join(", ");
+          sql = `INSERT INTO ${target} (${colNames.join(", ")}) VALUES (${vals});`;
+        } else if (kindType === "update") {
+          const nonPk = cols.filter((c) => c.key !== "PRI");
+          const sets = (nonPk.length > 0 ? nonPk : cols).map((c) => `${quoteIdent(c.name, nodeKind)} = ?`).join(", ");
+          sql = `UPDATE ${target} SET ${sets} WHERE ${whereClause};`;
+        } else {
+          sql = `DELETE FROM ${target} WHERE ${whereClause};`;
+        }
+        openConsole(cid, db, sql);
+      } catch (e) {
+        toast.error(e);
+      }
+    },
+    [connections, explorer, openConsole],
+  );
+
   const copyName = useCallback((name: string) => {
     void writeText(name).catch(() => undefined);
   }, []);
@@ -352,6 +421,7 @@ export function useExplorerTree() {
             { label: "New console", onClick: () => openConsole(node.connectionId, null), disabled: !connected },
             "divider",
             { label: "Edit…", onClick: () => openConnectionDialog(node.connectionId) },
+            { label: "Duplicate", onClick: () => void handleDuplicateConnection(node.connectionId) },
             { label: "Refresh", onClick: () => handleRefreshNode(node) },
             { label: "Delete", onClick: () => void handleDeleteConnection(node.connectionId, node.label) },
           ];
@@ -393,6 +463,22 @@ export function useExplorerTree() {
                   `${buildSelect({ database: node.database ?? null, table: node.table!, kind: nodeKind, limit: 500 })};`,
                 ),
             },
+            {
+              label: "Generate SELECT",
+              onClick: () => void generateTableSql("select", node.connectionId, node.database!, node.table!),
+            },
+            {
+              label: "Generate INSERT",
+              onClick: () => void generateTableSql("insert", node.connectionId, node.database!, node.table!),
+            },
+            {
+              label: "Generate UPDATE",
+              onClick: () => void generateTableSql("update", node.connectionId, node.database!, node.table!),
+            },
+            {
+              label: "Generate DELETE",
+              onClick: () => void generateTableSql("delete", node.connectionId, node.database!, node.table!),
+            },
             "divider",
             { label: "Copy name", onClick: () => copyName(node.table!) },
             { label: "Refresh", onClick: () => handleRefreshNode(node) },
@@ -411,7 +497,9 @@ export function useExplorerTree() {
       openKeyData,
       openConnectionDialog,
       handleRefreshNode,
+      handleDuplicateConnection,
       handleDeleteConnection,
+      generateTableSql,
       copyName,
       openTableData,
       openDdl,

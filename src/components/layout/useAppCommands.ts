@@ -22,6 +22,9 @@ const ALLOWED_IN_TEXT_FIELDS = new Set<AppAction>([
   "saveSqlFile",
   "reopenClosedTab",
   "openHistory",
+  "openQuickOpen",
+  "formatSql",
+  "explainStatement",
   "refresh",
   "submitChanges",
   "revertChanges",
@@ -76,6 +79,7 @@ export function useAppCommands() {
     const offs = [
       registerCommand("openSettings", () => useSettingsStore.getState().openDialog()),
       registerCommand("openHistory", () => useSettingsStore.getState().openHistory()),
+      registerCommand("openQuickOpen", () => useSettingsStore.getState().openQuickOpen()),
       registerCommand("checkForUpdates", () => void useUpdateStore.getState().check(true)),
       registerCommand("newConnection", () => useConnectionsStore.getState().openDialog("new")),
       registerCommand("newConsole", () => {

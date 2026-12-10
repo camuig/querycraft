@@ -21,9 +21,10 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
   with its own icon in the explorer. The SQL engines share a schema-aware SQL editor with per-dialect
   identifier quoting; Redis and Valkey get their own key-value console instead (see
   [The Redis/Valkey console](#the-redisvalkey-console)). See [Engine notes](#engine-notes) for what differs.
-- **Connections** — create, test and edit connections; passwords are stored in the system keyring
-  (Keychain, Credential Manager, Secret Service), never in plain-text files. SQLite connections point at
-  a file (or `:memory:`).
+- **Connections** — create, test, duplicate, import from URL/DSN (`postgres://`, `mysql://`, `redis://`, etc.)
+  and edit connections; optional **Read-only** mode blocks mutating queries and grid edits; passwords are
+  stored in the system keyring (Keychain, Credential Manager, Secret Service), never in plain-text files.
+  SQLite connections point at a file (or `:memory:`).
 - **SSL/TLS** — the server certificate is verified against the system trust store by default; an extra
   CA certificate file (PEM) can be added for private CAs, and verification can be switched off for
   self-signed certificates on a trusted network.
@@ -35,9 +36,11 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
   foreign keys; for Redis/Valkey, databases 0–15 → keys, loaded with `SCAN` and filterable by pattern.
   SQL Server tables carry their schema in the name (`schema.table`, e.g. `dbo.Orders`) and are qualified
   as `"db"."schema"."table"` in generated SQL. Lazy loading, filtering, context menus, keyboard navigation.
-- **SQL console** — syntax highlighting and schema-aware autocomplete in the engine's dialect; run the
-  statement under the cursor, the selection or the whole script; cancel running queries; multiple result
-  sets with timings; open and save `.sql` files; query history browser with search and filtering; open tabs
+- **SQL console** — syntax highlighting, code folding and lazy schema-aware autocomplete across schemas;
+  SQL formatter (`Cmd/Ctrl+Alt+L`), native `EXPLAIN`, manual transaction mode (`Tx: Auto / Manual`,
+  `Commit` / `Rollback`), safety confirmations for destructive queries (`DROP`, `TRUNCATE`, `DELETE`/`UPDATE`
+  without `WHERE`), run the statement under the cursor, the selection or the whole script; cancel running
+  queries; multiple result sets with timings; open and save `.sql` files; query history browser; open tabs
   and console scripts persist across restarts, with tab renaming and reopen closed tab. Redis/Valkey
   connections get a dedicated command console instead — see
   [The Redis/Valkey console](#the-redisvalkey-console).
@@ -75,9 +78,11 @@ Shortcuts follow the DataGrip defaults for each platform.
 |---|---|---|
 | Execute statement / selection | ⌘⏎ | Ctrl+Enter |
 | Execute whole script | ⇧⌘⏎ | Ctrl+Shift+Enter |
+| Format SQL | ⌥⌘L | Ctrl+Alt+L |
 | Cancel running query | ⌘F2 | Ctrl+F2 |
 | New query console | ⌃⇧Q / ⇧⌘N | Ctrl+Shift+Q / Ctrl+Shift+N |
 | Open / save `.sql` file | ⌘O / ⌘S | Ctrl+O / Ctrl+S |
+| Search everywhere (tables, tabs, connections) | ⌘K | Ctrl+K |
 | Query history | ⌥⌘E | Ctrl+Alt+E |
 | Reopen closed tab | ⇧⌘T | Ctrl+Shift+T |
 | Refresh explorer / reload page | ⌘R | Ctrl+F5 |

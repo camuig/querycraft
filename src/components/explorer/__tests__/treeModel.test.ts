@@ -21,6 +21,7 @@ function conn(id: string, name: string, kind: ConnectionConfig["kind"]): Connect
     hasPassword: false,
     hasSshSecret: false,
     aiAccess: "schema",
+    readOnly: false,
   };
 }
 

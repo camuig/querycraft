@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { updaterAvailable } from "../../api/updater";
 import {
   MAX_EDITOR_FONT_SIZE,
@@ -30,6 +30,20 @@ export function SettingsDialog() {
   const setMaxRows = useSettingsStore((s) => s.setMaxRows);
   const editorFontSize = useSettingsStore((s) => s.editorFontSize);
   const setEditorFontSize = useSettingsStore((s) => s.setEditorFontSize);
+  const [fontSizeInput, setFontSizeInput] = useState(String(editorFontSize));
+
+  useEffect(() => {
+    setFontSizeInput(String(editorFontSize));
+  }, [editorFontSize]);
+
+  const commitFontSize = () => {
+    const parsed = Number(fontSizeInput);
+    if (Number.isFinite(parsed) && fontSizeInput.trim() !== "") {
+      setEditorFontSize(parsed);
+    } else {
+      setFontSizeInput(String(editorFontSize));
+    }
+  };
   const autoUpdate = useSettingsStore((s) => s.autoUpdate);
   const setAutoUpdate = useSettingsStore((s) => s.setAutoUpdate);
   const closeDialog = useSettingsStore((s) => s.closeDialog);
@@ -100,8 +114,12 @@ export function SettingsDialog() {
                 type="number"
                 min={MIN_EDITOR_FONT_SIZE}
                 max={MAX_EDITOR_FONT_SIZE}
-                value={editorFontSize}
-                onChange={(e) => setEditorFontSize(Number(e.target.value))}
+                value={fontSizeInput}
+                onChange={(e) => setFontSizeInput(e.target.value)}
+                onBlur={commitFontSize}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") commitFontSize();
+                }}
                 style={{ width: 80 }}
               />
 

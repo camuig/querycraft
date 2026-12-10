@@ -82,6 +82,12 @@ export function useExplorerKeyboard({
           if (node.expandable && !expanded[node.key]) {
             e.preventDefault();
             onToggleExpand(node);
+          } else if (node.expandable && expanded[node.key]) {
+            const nextNode = nodes[curIdx + 1];
+            if (nextNode && nextNode.depth > node.depth && !SELECTABLE_KINDS.has(nextNode.kind)) {
+              e.preventDefault();
+              go(nextNode);
+            }
           }
           break;
         }
@@ -91,6 +97,30 @@ export function useExplorerKeyboard({
           if (node.expandable && expanded[node.key]) {
             e.preventDefault();
             onCollapse(node);
+          } else if (node.depth > 0) {
+            for (let i = curIdx - 1; i >= 0; i--) {
+              if (nodes[i].depth < node.depth && !SELECTABLE_KINDS.has(nodes[i].kind)) {
+                e.preventDefault();
+                go(nodes[i]);
+                break;
+              }
+            }
+          }
+          break;
+        }
+        case "Home": {
+          const first = nodes[selectable[0]];
+          if (first) {
+            e.preventDefault();
+            go(first);
+          }
+          break;
+        }
+        case "End": {
+          const last = nodes[selectable[selectable.length - 1]];
+          if (last) {
+            e.preventDefault();
+            go(last);
           }
           break;
         }

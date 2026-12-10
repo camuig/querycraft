@@ -47,6 +47,8 @@ interface SettingsState {
   explorerWidth: number;
   /** Whether the query history dialog is open. Not persisted. */
   historyOpen: boolean;
+  /** Whether the quick-open search palette is open. Not persisted. */
+  quickOpenOpen: boolean;
   setTheme: (theme: ThemePreference) => void;
   setSystemDark: (dark: boolean) => void;
   setMaxRows: (n: number) => void;
@@ -66,6 +68,8 @@ interface SettingsState {
   setExplorerWidth: (percent: number) => void;
   openHistory: () => void;
   closeHistory: () => void;
+  openQuickOpen: () => void;
+  closeQuickOpen: () => void;
 }
 
 function readSystemDark(): boolean {
@@ -94,6 +98,7 @@ export const useSettingsStore = create<SettingsState>()(
       explorerOpen: true,
       explorerWidth: 22,
       historyOpen: false,
+      quickOpenOpen: false,
       setTheme: (theme) => set({ theme }),
       setSystemDark: (systemDark) => set({ systemDark }),
       setMaxRows: (maxRows) => set({ maxRows }),
@@ -116,6 +121,8 @@ export const useSettingsStore = create<SettingsState>()(
       setExplorerWidth: (percent) => set({ explorerWidth: Math.min(50, Math.max(12, percent)) }),
       openHistory: () => set({ historyOpen: true }),
       closeHistory: () => set({ historyOpen: false }),
+      openQuickOpen: () => set({ quickOpenOpen: true }),
+      closeQuickOpen: () => set({ quickOpenOpen: false }),
     }),
     {
       name: "querycraft-settings",

@@ -16,6 +16,9 @@ export type AppAction =
   | "saveSqlFile"
   | "reopenClosedTab"
   | "openHistory"
+  | "openQuickOpen"
+  | "formatSql"
+  | "explainStatement"
   | "refresh"
   | "submitChanges"
   | "revertChanges"
@@ -85,6 +88,17 @@ export const KEYMAP: Record<AppAction, ActionSpec> = {
     mac: [sc("KeyE", { meta: true, alt: true })],
     other: [sc("KeyE", { ctrl: true, alt: true })],
   },
+  openQuickOpen: {
+    label: "Quick open",
+    mac: [sc("KeyK", { meta: true })],
+    other: [sc("KeyK", { ctrl: true })],
+  },
+  formatSql: {
+    label: "Format SQL",
+    mac: [sc("KeyL", { meta: true, alt: true })],
+    other: [sc("KeyL", { ctrl: true, alt: true })],
+  },
+  explainStatement: { label: "Explain query", mac: [], other: [] },
   refresh: { label: "Refresh", mac: [sc("KeyR", { meta: true })], other: [sc("F5", { ctrl: true })] },
   submitChanges: { label: "Submit changes", mac: [sc("Enter", { meta: true })], other: [sc("Enter", { ctrl: true })] },
   revertChanges: {

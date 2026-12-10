@@ -17,6 +17,7 @@ export function Toolbar() {
   const setMaxRows = useSettingsStore((s) => s.setMaxRows);
   const openSettings = useSettingsStore((s) => s.openDialog);
   const openHistory = useSettingsStore((s) => s.openHistory);
+  const openQuickOpen = useSettingsStore((s) => s.openQuickOpen);
   const explorerOpen = useSettingsStore((s) => s.explorerOpen);
   const setExplorerOpen = useSettingsStore((s) => s.setExplorerOpen);
   const aiChatOpen = useSettingsStore((s) => s.aiChatOpen);
@@ -62,6 +63,14 @@ export function Toolbar() {
         title={actionTitle("openHistory", "Query history")}
       >
         ◷ History
+      </button>
+      <button
+        type="button"
+        className="outline"
+        onClick={openQuickOpen}
+        title={actionTitle("openQuickOpen", "Search everywhere")}
+      >
+        ⌕ Search
       </button>
       <div className="spacer" />
       <label className="muted" style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>

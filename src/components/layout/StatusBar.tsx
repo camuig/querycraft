@@ -30,6 +30,7 @@ export function StatusBar() {
   const config = useConnectionsStore((s) => (connectionId ? s.configs.find((c) => c.id === connectionId) : undefined));
   const runtime = useConnectionsStore((s) => (connectionId ? s.runtime[connectionId] : undefined));
   const message = useStatusStore((s) => s.message);
+  const cursor = useStatusStore((s) => s.cursor);
 
   const status = runtime?.status ?? "disconnected";
 
@@ -41,6 +42,21 @@ export function StatusBar() {
           <span>{config?.name ?? "?"}</span>
           {database && <span className="muted">/ {database}</span>}
           <span className="muted">{STATUS_LABEL[status]}</span>
+          {config?.readOnly && (
+            <span
+              title="Read-only connection"
+              style={{
+                fontSize: 10,
+                fontWeight: 600,
+                padding: "1px 5px",
+                borderRadius: 3,
+                border: "1px solid var(--border-strong)",
+                color: "var(--warning)",
+              }}
+            >
+              RO
+            </span>
+          )}
         </>
       ) : (
         <span className="muted">No active tab</span>
@@ -48,6 +64,12 @@ export function StatusBar() {
       <div className="spacer" />
       {message && <span className="text-select">{message}</span>}
       <div className="spacer" />
+      {cursor && (
+        <span className="muted">
+          Ln {cursor.line}, Col {cursor.col}
+          {cursor.selection > 0 ? ` (${cursor.selection} sel)` : ""}
+        </span>
+      )}
       {runtime?.status === "connected" && runtime.serverInfo && config && (
         <span className="muted">
           {dialectFor(config.kind).label} {runtime.serverInfo.serverVersion}
