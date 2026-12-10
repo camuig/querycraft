@@ -3,7 +3,7 @@ import { insertAtCursor } from "../../lib/ai/accept";
 import { buildIncludeQueryMessage, type ChatMessage, contextKey } from "../../lib/ai/chat";
 import { commandAtCursor } from "../../lib/commandSplit";
 import { getConsoleEditor } from "../../lib/editorRegistry";
-import { statementAtCursor } from "../../lib/sqlSplit";
+import { splitOptionsFor, statementAtCursor } from "../../lib/sqlSplit";
 import { type AiChatContext, EMPTY_CONVERSATION, useAiChatStore } from "../../store/aiChatStore";
 import { getActiveAiConfig, useAiStore } from "../../store/aiStore";
 import { useSettingsStore } from "../../store/settingsStore";
@@ -49,7 +49,7 @@ function currentConsoleStatement(ctx: ChatContextInfo): string | null {
     const cmd = commandAtCursor(text, pos);
     return cmd ? cmd.sql : null;
   }
-  const stmt = statementAtCursor(text, pos, { dollarQuoting: ctx.kind === "postgres" });
+  const stmt = statementAtCursor(text, pos, splitOptionsFor(ctx.kind));
   return stmt ? stmt.sql : null;
 }
 

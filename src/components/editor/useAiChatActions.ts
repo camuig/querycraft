@@ -14,7 +14,7 @@ import { explainSqlFor, formatResultAsText } from "../../lib/ai/explain";
 import { buildExplainMessage, buildOptimizeMessage } from "../../lib/ai/prompts";
 import { dialectFor } from "../../lib/dialect";
 import { newId } from "../../lib/ids";
-import { statementAtCursor } from "../../lib/sqlSplit";
+import { splitOptionsFor, statementAtCursor } from "../../lib/sqlSplit";
 import { useAiChatStore } from "../../store/aiChatStore";
 import { useSettingsStore } from "../../store/settingsStore";
 import { toast } from "../../store/toastStore";
@@ -40,7 +40,7 @@ function targetStatement(view: EditorView | null, kind: DbKind): string | null {
   if (!view) return null;
   const sel = view.state.selection.main;
   if (!sel.empty) return view.state.sliceDoc(sel.from, sel.to);
-  const stmt = statementAtCursor(view.state.doc.toString(), sel.head, { dollarQuoting: kind === "postgres" });
+  const stmt = statementAtCursor(view.state.doc.toString(), sel.head, splitOptionsFor(kind));
   return stmt?.sql ?? null;
 }
 

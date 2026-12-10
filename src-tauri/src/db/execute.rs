@@ -8,13 +8,12 @@ use serde::Deserialize;
 
 use crate::error::{AppError, AppResult};
 use crate::history::History;
-use crate::sql_split::split_statements;
+use crate::sql_split::{split_statements, SqlSplitOptions};
 
 use super::export::{self, ExportFormat, ExportSummary};
 use super::redis::command::split_commands;
 use super::{
-    ApplyResult, CellValue, ConnectionManager, DbKind, ParamStatement, QueryLanguage, StatementResult,
-    StatementResultKind,
+    ApplyResult, CellValue, ConnectionManager, ParamStatement, QueryLanguage, StatementResult, StatementResultKind,
 };
 
 const DEFAULT_MAX_ROWS: usize = 500;
@@ -47,18 +46,33 @@ impl Drop for RunningQueryGuard<'_> {
     }
 }
 
+struct CancelledQueryGuard<'a> {
+    manager: &'a ConnectionManager,
+    query_id: &'a str,
+}
+
+impl Drop for CancelledQueryGuard<'_> {
+    fn drop(&mut self) {
+        self.manager.clear_cancelled(self.query_id);
+    }
+}
+
 pub async fn execute(
     manager: &ConnectionManager,
     history: &History,
     request: ExecuteRequest,
 ) -> AppResult<Vec<StatementResult>> {
+    let _cancelled_guard = CancelledQueryGuard {
+        manager,
+        query_id: &request.query_id,
+    };
     let kind = manager.driver(&request.connection_id)?.kind();
     let session = manager
         .get_session(&request.connection_id, &request.session_id, request.database.as_deref())
         .await?;
 
     let statements = match kind.query_language() {
-        QueryLanguage::Sql => split_statements(&request.sql, kind == DbKind::Postgres),
+        QueryLanguage::Sql => split_statements(&request.sql, SqlSplitOptions::for_kind(kind)),
         QueryLanguage::Redis => split_commands(&request.sql),
     };
     let max_rows = if request.max_rows == 0 {
@@ -70,7 +84,13 @@ pub async fn execute(
     let mut results = Vec::with_capacity(statements.len());
 
     for stmt in statements {
+        if manager.is_cancelled(&request.query_id) {
+            break;
+        }
         let mut session = session.lock().await;
+        if manager.is_cancelled(&request.query_id) {
+            break;
+        }
         manager.register_query(&request.query_id, &request.connection_id, session.cancel_handle());
         let _guard = RunningQueryGuard {
             manager,

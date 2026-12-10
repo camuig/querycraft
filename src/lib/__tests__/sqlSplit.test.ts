@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { splitStatements, statementAtCursor } from "../sqlSplit";
+import { splitOptionsFor, splitStatements, statementAtCursor } from "../sqlSplit";
 
 describe("splitStatements", () => {
   it("splits a simple string on ;", () => {
@@ -172,5 +172,30 @@ describe("dollar quoting", () => {
   it("statementAtCursor honours the option", () => {
     const sql = "DO $$ BEGIN PERFORM 1; END $$; SELECT 2";
     expect(statementAtCursor(sql, 20, { dollarQuoting: true })?.sql).toBe("DO $$ BEGIN PERFORM 1; END $$");
+  });
+});
+
+describe("dialect-aware splitting", () => {
+  it("PostgreSQL treats # as operator, backslash as literal, and supports E'...'", () => {
+    const opts = splitOptionsFor("postgres");
+    expect(
+      splitStatements("SELECT doc #> '{a}'; SELECT 'C:\\dir\\'; SELECT E'it\\'s; ok'; SELECT 2", opts).map(
+        (s) => s.sql,
+      ),
+    ).toEqual(["SELECT doc #> '{a}'", "SELECT 'C:\\dir\\'", "SELECT E'it\\'s; ok'", "SELECT 2"]);
+  });
+
+  it("SQL Server supports bracket identifiers and literal backslashes", () => {
+    const opts = splitOptionsFor("mssql");
+    expect(splitStatements("SELECT [a;b], [x]]y;z] FROM t; SELECT 'C:\\'; SELECT 2", opts).map((s) => s.sql)).toEqual([
+      "SELECT [a;b], [x]]y;z] FROM t",
+      "SELECT 'C:\\'",
+      "SELECT 2",
+    ]);
+  });
+
+  it("SQLite treats # and backslash as non-special", () => {
+    const opts = splitOptionsFor("sqlite");
+    expect(splitStatements("SELECT 'a\\'; SELECT 2", opts).map((s) => s.sql)).toEqual(["SELECT 'a\\'", "SELECT 2"]);
   });
 });

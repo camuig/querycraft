@@ -2,6 +2,8 @@
 // comments, the DELIMITER directive (like the mysql CLI / DataGrip) and,
 // for PostgreSQL, dollar-quoted strings ($$ ... $$, $tag$ ... $tag$).
 
+import type { DbKind } from "../api/types";
+
 export interface Statement {
   /** Statement text, trimmed at both ends. */
   sql: string;
@@ -11,11 +13,33 @@ export interface Statement {
   to: number;
 }
 
-type ScanState = "normal" | "squote" | "dquote" | "backtick" | "linecomment" | "blockcomment" | "dollar";
+type ScanState = "normal" | "squote" | "dquote" | "backtick" | "bracket" | "linecomment" | "blockcomment" | "dollar";
 
 export interface SplitOptions {
   /** Treat `$tag$ ... $tag$` as string literals (PostgreSQL). Off for MySQL, where `$` is an identifier character. */
   dollarQuoting?: boolean;
+  /** Treat `#` as a line comment (MySQL, MariaDB, ClickHouse). */
+  hashComments?: boolean;
+  /** Treat `\` as an escape inside quoted literals (MySQL, MariaDB, ClickHouse). */
+  backslashEscapes?: boolean;
+  /** Treat `[...]` as quoted identifiers (SQL Server). */
+  bracketIdentifiers?: boolean;
+}
+
+/** Dialect-specific split options for an engine. */
+export function splitOptionsFor(kind: DbKind): SplitOptions {
+  switch (kind) {
+    case "mysql":
+    case "mariadb":
+    case "clickhouse":
+      return { dollarQuoting: false, hashComments: true, backslashEscapes: true, bracketIdentifiers: false };
+    case "postgres":
+      return { dollarQuoting: true, hashComments: false, backslashEscapes: false, bracketIdentifiers: false };
+    case "mssql":
+      return { dollarQuoting: false, hashComments: false, backslashEscapes: false, bracketIdentifiers: true };
+    default:
+      return { dollarQuoting: false, hashComments: false, backslashEscapes: false, bracketIdentifiers: false };
+  }
 }
 
 const DELIMITER_RE = /^DELIMITER[ \t]+(\S+)/i;
@@ -26,11 +50,22 @@ function isWhitespaceChar(c: string): boolean {
   return c === " " || c === "\t" || c === "\r";
 }
 
+function isPgEscapeStringPrefix(sql: string, quotePos: number): boolean {
+  if (quotePos === 0) return false;
+  const prefix = sql[quotePos - 1];
+  if (prefix !== "e" && prefix !== "E") return false;
+  if (quotePos === 1) return true;
+  return !/[A-Za-z0-9_$]/.test(sql[quotePos - 2]);
+}
+
 /**
  * Splits SQL text into individual statements.
  * Empty statements, and statements consisting only of comments/whitespace, are skipped.
  */
 export function splitStatements(sql: string, options: SplitOptions = {}): Statement[] {
+  const hashComments = options.hashComments ?? true;
+  const backslashEscapes = options.backslashEscapes ?? true;
+  const bracketIdentifiers = options.bracketIdentifiers ?? false;
   const result: Statement[] = [];
   const n = sql.length;
 
@@ -40,6 +75,7 @@ export function splitStatements(sql: string, options: SplitOptions = {}): Statem
   let hasContent = false;
   let lineStart = 0;
   let state: ScanState = "normal";
+  let squoteEscape = backslashEscapes;
   /** The opening tag of the current dollar-quoted string; the closing tag must be identical. */
   let dollarTag = "";
 
@@ -91,6 +127,7 @@ export function splitStatements(sql: string, options: SplitOptions = {}): Statem
       }
 
       if (c === "'") {
+        squoteEscape = backslashEscapes || (!!options.dollarQuoting && isPgEscapeStringPrefix(sql, i));
         state = "squote";
         hasContent = true;
         i++;
@@ -104,6 +141,12 @@ export function splitStatements(sql: string, options: SplitOptions = {}): Statem
       }
       if (c === "`") {
         state = "backtick";
+        hasContent = true;
+        i++;
+        continue;
+      }
+      if (c === "[" && bracketIdentifiers) {
+        state = "bracket";
         hasContent = true;
         i++;
         continue;
@@ -132,7 +175,7 @@ export function splitStatements(sql: string, options: SplitOptions = {}): Statem
         i += 2;
         continue;
       }
-      if (c === "#") {
+      if (c === "#" && hashComments) {
         state = "linecomment";
         i++;
         continue;
@@ -150,7 +193,8 @@ export function splitStatements(sql: string, options: SplitOptions = {}): Statem
 
     if (state === "squote" || state === "dquote" || state === "backtick") {
       const q = state === "squote" ? "'" : state === "dquote" ? '"' : "`";
-      if (c === "\\") {
+      const esc = state === "squote" ? squoteEscape : backslashEscapes;
+      if (c === "\\" && esc) {
         i += 2;
         continue;
       }
@@ -163,6 +207,21 @@ export function splitStatements(sql: string, options: SplitOptions = {}): Statem
         i++;
         continue;
       }
+      i++;
+      continue;
+    }
+
+    if (state === "bracket") {
+      if (c === "]") {
+        if (sql[i + 1] === "]") {
+          i += 2;
+          continue;
+        }
+        state = "normal";
+        i++;
+        continue;
+      }
+      if (c === "\n") lineStart = i + 1;
       i++;
       continue;
     }

@@ -1,11 +1,10 @@
 //! Splits SQL text into individual statements.
 //!
-//! Accounts for string literals (', ", `) with backslash escaping and
-//! doubled quotes, comments (`--`, `#`, `/* */`), and the
-//! `DELIMITER` directive, which changes the statement delimiter (needed for procedures
-//! like `DELIMITER $$ ... END$$ DELIMITER ;`). With `dollar_quoting` on,
-//! PostgreSQL dollar-quoted strings (`$$ ... $$`, `$tag$ ... $tag$`) are treated
-//! as literals too, so function bodies are not split at inner semicolons.
+//! Accounts for dialect-specific string literals (', ", `, PostgreSQL `$tag$...$tag$`
+//! and `E'...'`, SQL Server `[...]`), backslash escaping where enabled, doubled quotes,
+//! comments (`--`, optional `#`, `/* */`), and the `DELIMITER` directive.
+
+use crate::db::DbKind;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Statement {
@@ -15,11 +14,64 @@ pub struct Statement {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SqlSplitOptions {
+    pub dollar_quoting: bool,
+    pub hash_comments: bool,
+    pub backslash_escapes: bool,
+    pub bracket_identifiers: bool,
+}
+
+impl Default for SqlSplitOptions {
+    fn default() -> Self {
+        Self {
+            dollar_quoting: false,
+            hash_comments: true,
+            backslash_escapes: true,
+            bracket_identifiers: false,
+        }
+    }
+}
+
+impl SqlSplitOptions {
+    pub fn for_kind(kind: DbKind) -> Self {
+        match kind {
+            DbKind::Mysql | DbKind::Mariadb | DbKind::Clickhouse => Self {
+                dollar_quoting: false,
+                hash_comments: true,
+                backslash_escapes: true,
+                bracket_identifiers: false,
+            },
+            DbKind::Postgres => Self {
+                dollar_quoting: true,
+                hash_comments: false,
+                backslash_escapes: false,
+                bracket_identifiers: false,
+            },
+            DbKind::Mssql => Self {
+                dollar_quoting: false,
+                hash_comments: false,
+                backslash_escapes: false,
+                bracket_identifiers: true,
+            },
+            DbKind::Sqlite | DbKind::Redis | DbKind::Valkey => Self {
+                dollar_quoting: false,
+                hash_comments: false,
+                backslash_escapes: false,
+                bracket_identifiers: false,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
     Normal,
-    SingleQuoted,
+    SingleQuoted {
+        escape: bool,
+    },
     DoubleQuoted,
     Backtick,
+    BracketQuoted,
     LineComment,
     BlockComment,
     /// Inside a PostgreSQL dollar-quoted string; the payload is the byte range
@@ -76,9 +128,23 @@ fn dollar_tag_len(bytes: &[u8], pos: usize) -> Option<usize> {
     None
 }
 
-/// Splits `sql` into statements. `dollar_quoting` enables PostgreSQL `$tag$ ... $tag$`
-/// string literals; keep it off for MySQL, where `$` is an ordinary identifier character.
-pub fn split_statements(sql: &str, dollar_quoting: bool) -> Vec<Statement> {
+fn is_pg_escape_string_prefix(bytes: &[u8], quote_pos: usize) -> bool {
+    if quote_pos == 0 {
+        return false;
+    }
+    let prefix = bytes[quote_pos - 1];
+    if prefix != b'e' && prefix != b'E' {
+        return false;
+    }
+    if quote_pos == 1 {
+        return true;
+    }
+    let before = bytes[quote_pos - 2];
+    !(before.is_ascii_alphanumeric() || before == b'_' || before == b'$')
+}
+
+/// Splits `sql` into statements according to dialect-specific options.
+pub fn split_statements(sql: &str, options: SqlSplitOptions) -> Vec<Statement> {
     let bytes = sql.as_bytes();
     let len = bytes.len();
     let mut result = Vec::new();
@@ -95,7 +161,7 @@ pub fn split_statements(sql: &str, dollar_quoting: bool) -> Vec<Statement> {
         ($end:expr) => {{
             let raw = &sql[stmt_start..$end];
             let trimmed = raw.trim();
-            if !trimmed.is_empty() && has_non_comment_content(trimmed) {
+            if !trimmed.is_empty() && has_non_comment_content(trimmed, options.hash_comments) {
                 let trim_start_off = raw.find(trimmed).unwrap_or(0);
                 let start = stmt_start + trim_start_off;
                 let end = start + trimmed.len();
@@ -135,7 +201,9 @@ pub fn split_statements(sql: &str, dollar_quoting: bool) -> Vec<Statement> {
 
                 match b {
                     b'\'' => {
-                        state = State::SingleQuoted;
+                        let escape = options.backslash_escapes
+                            || (options.dollar_quoting && is_pg_escape_string_prefix(bytes, i));
+                        state = State::SingleQuoted { escape };
                         i += 1;
                     }
                     b'"' => {
@@ -144,6 +212,10 @@ pub fn split_statements(sql: &str, dollar_quoting: bool) -> Vec<Statement> {
                     }
                     b'`' => {
                         state = State::Backtick;
+                        i += 1;
+                    }
+                    b'[' if options.bracket_identifiers => {
+                        state = State::BracketQuoted;
                         i += 1;
                     }
                     b'-' if i + 1 < len && bytes[i + 1] == b'-' => {
@@ -161,7 +233,7 @@ pub fn split_statements(sql: &str, dollar_quoting: bool) -> Vec<Statement> {
                             i += 1;
                         }
                     }
-                    b'#' => {
+                    b'#' if options.hash_comments => {
                         state = State::LineComment;
                         i += 1;
                     }
@@ -169,7 +241,7 @@ pub fn split_statements(sql: &str, dollar_quoting: bool) -> Vec<Statement> {
                         state = State::BlockComment;
                         i += 2;
                     }
-                    b'$' if dollar_quoting && dollar_tag_len(bytes, i).is_some() => {
+                    b'$' if options.dollar_quoting && dollar_tag_len(bytes, i).is_some() => {
                         let tag_len = dollar_tag_len(bytes, i).expect("checked above");
                         state = State::DollarQuoted(i, tag_len);
                         i += tag_len;
@@ -186,19 +258,17 @@ pub fn split_statements(sql: &str, dollar_quoting: bool) -> Vec<Statement> {
                     }
                 }
             }
-            State::SingleQuoted => {
-                match bytes[i] {
-                    b'\\' if i + 1 < len => i += 2,
-                    b'\'' if i + 1 < len && bytes[i + 1] == b'\'' => i += 2, // doubled quote
-                    b'\'' => {
-                        state = State::Normal;
-                        i += 1;
-                    }
-                    _ => i += 1,
+            State::SingleQuoted { escape } => match bytes[i] {
+                b'\\' if escape && i + 1 < len => i += 2,
+                b'\'' if i + 1 < len && bytes[i + 1] == b'\'' => i += 2, // doubled quote
+                b'\'' => {
+                    state = State::Normal;
+                    i += 1;
                 }
-            }
+                _ => i += 1,
+            },
             State::DoubleQuoted => match bytes[i] {
-                b'\\' if i + 1 < len => i += 2,
+                b'\\' if options.backslash_escapes && i + 1 < len => i += 2,
                 b'"' if i + 1 < len && bytes[i + 1] == b'"' => i += 2,
                 b'"' => {
                     state = State::Normal;
@@ -207,9 +277,17 @@ pub fn split_statements(sql: &str, dollar_quoting: bool) -> Vec<Statement> {
                 _ => i += 1,
             },
             State::Backtick => match bytes[i] {
-                b'\\' if i + 1 < len => i += 2,
+                b'\\' if options.backslash_escapes && i + 1 < len => i += 2,
                 b'`' if i + 1 < len && bytes[i + 1] == b'`' => i += 2,
                 b'`' => {
+                    state = State::Normal;
+                    i += 1;
+                }
+                _ => i += 1,
+            },
+            State::BracketQuoted => match bytes[i] {
+                b']' if i + 1 < len && bytes[i + 1] == b']' => i += 2,
+                b']' => {
                     state = State::Normal;
                     i += 1;
                 }
@@ -255,7 +333,7 @@ fn matches_delimiter(bytes: &[u8], pos: usize, delim: &[u8]) -> bool {
 }
 
 /// Checks that the statement text has something besides comments and whitespace.
-fn has_non_comment_content(text: &str) -> bool {
+fn has_non_comment_content(text: &str, hash_comments: bool) -> bool {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -278,7 +356,7 @@ fn has_non_comment_content(text: &str) -> bool {
                         return true;
                     }
                 }
-                b'#' => {
+                b'#' if hash_comments => {
                     state = State::LineComment;
                     i += 1;
                 }
@@ -313,11 +391,24 @@ mod tests {
     use super::*;
 
     fn sqls(input: &str) -> Vec<String> {
-        split_statements(input, false).into_iter().map(|s| s.sql).collect()
+        split_statements(input, SqlSplitOptions::for_kind(DbKind::Mysql))
+            .into_iter()
+            .map(|s| s.sql)
+            .collect()
     }
 
     fn pg_sqls(input: &str) -> Vec<String> {
-        split_statements(input, true).into_iter().map(|s| s.sql).collect()
+        split_statements(input, SqlSplitOptions::for_kind(DbKind::Postgres))
+            .into_iter()
+            .map(|s| s.sql)
+            .collect()
+    }
+
+    fn mssql_sqls(input: &str) -> Vec<String> {
+        split_statements(input, SqlSplitOptions::for_kind(DbKind::Mssql))
+            .into_iter()
+            .map(|s| s.sql)
+            .collect()
     }
 
     #[test]
@@ -454,7 +545,7 @@ mod tests {
     #[test]
     fn positions_are_byte_offsets_into_original_input() {
         let input = "SELECT 1; SELECT 2";
-        let stmts = split_statements(input, false);
+        let stmts = split_statements(input, SqlSplitOptions::default());
         assert_eq!(stmts.len(), 2);
         assert_eq!(&input[stmts[0].start..stmts[0].end], "SELECT 1");
         assert_eq!(&input[stmts[1].start..stmts[1].end], "SELECT 2");
@@ -463,7 +554,7 @@ mod tests {
     #[test]
     fn multibyte_utf8_content_is_handled() {
         let input = "SELECT 'привет'; SELECT 'мир'";
-        let stmts = split_statements(input, false);
+        let stmts = split_statements(input, SqlSplitOptions::default());
         assert_eq!(stmts.len(), 2);
         assert_eq!(stmts[0].sql, "SELECT 'привет'");
         assert_eq!(stmts[1].sql, "SELECT 'мир'");
@@ -507,5 +598,29 @@ mod tests {
     #[test]
     fn dollar_quoting_is_off_for_mysql() {
         assert_eq!(sqls("SELECT $$; SELECT 1"), vec!["SELECT $$", "SELECT 1"]);
+    }
+
+    #[test]
+    fn postgres_treats_hash_as_operator_and_backslash_as_literal() {
+        assert_eq!(
+            pg_sqls("SELECT doc #> '{a}'; SELECT 'C:\\dir\\'; SELECT 2"),
+            vec!["SELECT doc #> '{a}'", "SELECT 'C:\\dir\\'", "SELECT 2"]
+        );
+    }
+
+    #[test]
+    fn postgres_supports_escape_string_literals() {
+        assert_eq!(
+            pg_sqls("SELECT E'it\\'s; ok'; SELECT 2"),
+            vec!["SELECT E'it\\'s; ok'", "SELECT 2"]
+        );
+    }
+
+    #[test]
+    fn mssql_supports_bracket_identifiers_and_literal_backslashes() {
+        assert_eq!(
+            mssql_sqls("SELECT [a;b], [x]]y;z] FROM t; SELECT 'C:\\'; SELECT 2"),
+            vec!["SELECT [a;b], [x]]y;z] FROM t", "SELECT 'C:\\'", "SELECT 2"]
+        );
     }
 }

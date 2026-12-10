@@ -2,7 +2,7 @@
 //! `Session`s per console / data tab, and a registry of running statements
 //! for cancellation. Knows nothing about a particular engine.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::sync::Arc;
 
@@ -41,6 +41,8 @@ pub struct ConnectionManager {
     connections: parking_lot::Mutex<HashMap<String, Arc<ConnectionEntry>>>,
     /// query_id -> (connection_id, cancel handle) — for `cancel_query`.
     running_queries: parking_lot::Mutex<HashMap<String, (String, CancelHandle)>>,
+    /// Query ids explicitly cancelled, so multi-statement scripts stop between statements too.
+    cancelled_queries: parking_lot::Mutex<HashSet<String>>,
 }
 
 impl Default for ConnectionManager {
@@ -54,6 +56,7 @@ impl ConnectionManager {
         Self {
             connections: parking_lot::Mutex::new(HashMap::new()),
             running_queries: parking_lot::Mutex::new(HashMap::new()),
+            cancelled_queries: parking_lot::Mutex::new(HashSet::new()),
         }
     }
 
@@ -189,8 +192,18 @@ impl ConnectionManager {
         self.running_queries.lock().remove(query_id);
     }
 
-    /// Cancels the statement started with `query_id`; a no-op when it already finished.
+    pub fn is_cancelled(&self, query_id: &str) -> bool {
+        self.cancelled_queries.lock().contains(query_id)
+    }
+
+    pub fn clear_cancelled(&self, query_id: &str) {
+        self.cancelled_queries.lock().remove(query_id);
+    }
+
+    /// Cancels the statement started with `query_id` and remembers the cancellation
+    /// so any remaining statements in the same script do not start.
     pub async fn cancel_query(&self, connection_id: &str, query_id: &str) -> AppResult<()> {
+        self.cancelled_queries.lock().insert(query_id.to_string());
         let handle = self.running_queries.lock().get(query_id).map(|(_, h)| h.clone());
         let Some(handle) = handle else {
             return Ok(());
