@@ -11,28 +11,39 @@ export function Toolbar() {
   const openConnectionDialog = useConnectionsStore((s) => s.openDialog);
   const selectedConnectionId = useExplorerStore((s) => s.selectedConnectionId);
   const selectedDatabase = useExplorerStore((s) => s.selectedDatabase);
-  const connectionStatus = useConnectionsStore((s) =>
-    selectedConnectionId ? s.runtime[selectedConnectionId]?.status : undefined,
-  );
+  const activeTab = useTabsStore((s) => s.tabs.find((t) => t.id === s.activeTabId));
   const openConsole = useTabsStore((s) => s.openConsole);
   const maxRows = useSettingsStore((s) => s.maxRows);
   const setMaxRows = useSettingsStore((s) => s.setMaxRows);
   const openSettings = useSettingsStore((s) => s.openDialog);
+  const openHistory = useSettingsStore((s) => s.openHistory);
+  const explorerOpen = useSettingsStore((s) => s.explorerOpen);
+  const setExplorerOpen = useSettingsStore((s) => s.setExplorerOpen);
   const aiChatOpen = useSettingsStore((s) => s.aiChatOpen);
   const setAiChatOpen = useSettingsStore((s) => s.setAiChatOpen);
 
-  const canOpenConsole = selectedConnectionId !== null && connectionStatus === "connected";
+  const targetConnectionId = activeTab?.connectionId ?? selectedConnectionId;
+  const targetDatabase = activeTab ? ("database" in activeTab ? activeTab.database : null) : selectedDatabase;
+  const canOpenConsole = targetConnectionId !== null;
 
   const handleNewConsole = useCallback(() => {
-    if (!selectedConnectionId || connectionStatus !== "connected") return;
-    openConsole(selectedConnectionId, selectedDatabase);
-  }, [selectedConnectionId, connectionStatus, selectedDatabase, openConsole]);
+    if (!targetConnectionId) return;
+    openConsole(targetConnectionId, targetDatabase);
+  }, [targetConnectionId, targetDatabase, openConsole]);
 
   return (
     <div className="toolbar">
       <div className="brand" title="QueryCraft">
         <Logo size={18} />
       </div>
+      <button
+        type="button"
+        className={`outline${explorerOpen ? " active" : ""}`}
+        onClick={() => setExplorerOpen(!explorerOpen)}
+        title={actionTitle("focusExplorer", "Database explorer")}
+      >
+        ☰ Explorer
+      </button>
       <button type="button" className="outline" onClick={() => openConnectionDialog("new")} title="New connection">
         + Connection
       </button>
@@ -43,6 +54,14 @@ export function Toolbar() {
         title={actionTitle("newConsole", "New console")}
       >
         ▤ New console
+      </button>
+      <button
+        type="button"
+        className="outline"
+        onClick={openHistory}
+        title={actionTitle("openHistory", "Query history")}
+      >
+        ◷ History
       </button>
       <div className="spacer" />
       <label className="muted" style={{ fontSize: 12, display: "flex", alignItems: "center", gap: 6 }}>

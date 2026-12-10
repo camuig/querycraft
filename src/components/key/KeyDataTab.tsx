@@ -5,7 +5,8 @@ import type { CellValue, ColumnMeta, ParamStatement } from "../../api/types";
 import { ChangeTracker, countChanges } from "../../lib/changeTracker";
 import { registerCommand } from "../../lib/commandBus";
 import { newId } from "../../lib/ids";
-import { type AppAction, actionsForEvent, actionTitle, detectPlatform } from "../../lib/keymap";
+import { NO_AUTOCORRECT } from "../../lib/inputProps";
+import { type AppAction, actionTitle, detectPlatform, gridActionsForEvent } from "../../lib/keymap";
 import { KEY_TYPE_GLYPH, keyMatchPattern, quoteRedisKey } from "../../lib/redisCommands";
 import { buildKeyStatements, keyEditCapabilities, keyLoadCommand, withListIndexColumn } from "../../lib/redisKeyEditor";
 import { selectConnectionKind, useConnectionsStore } from "../../store/connectionsStore";
@@ -14,7 +15,7 @@ import type { KeyDataTab as KeyDataTabModel } from "../../store/tabsStore";
 import { useTabsStore } from "../../store/tabsStore";
 import { toast } from "../../store/toastStore";
 import { DataGrid } from "../grid/DataGrid";
-import type { GridCellPos } from "../grid/useGridSelection";
+import type { GridCellPos, GridRange } from "../grid/useGridSelection";
 
 /** How long "Delete key" stays armed after the first click before it needs pressing again. */
 const DELETE_CONFIRM_MS = 3000;
@@ -28,6 +29,7 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
   const connect = useConnectionsStore((s) => s.connect);
   const kind = useConnectionsStore(selectConnectionKind(tab.connectionId));
   const closeTab = useTabsStore((s) => s.closeTab);
+  const setTabDirty = useTabsStore((s) => s.setTabDirty);
 
   const [columns, setColumns] = useState<ColumnMeta[]>([]);
   const [rows, setRows] = useState<CellValue[][]>([]);
@@ -36,6 +38,7 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
   const [ttl, setTtl] = useState<number | null>(null);
   const [ttlInput, setTtlInput] = useState("");
   const [selectedCell, setSelectedCell] = useState<GridCellPos | null>(null);
+  const [selectedRange, setSelectedRange] = useState<GridRange | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
   const deleteTimerRef = useRef<number | undefined>(undefined);
@@ -117,6 +120,11 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
   const editable = capabilities.cellEdit;
   const changeCount = tracker ? countChanges(tracker, tracker.rows.length, columns.length) : 0;
 
+  useEffect(() => {
+    setTabDirty(tab.id, !!tracker?.hasChanges);
+    return () => setTabDirty(tab.id, false);
+  }, [tab.id, tracker, setTabDirty]);
+
   const reload = useCallback(() => setReloadToken((t) => t + 1), []);
 
   // Lengths and counts in the explorer are stale after a submit or a delete: drop the cached
@@ -158,11 +166,19 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
     setSelectedCell({ row: rowIndex, col: columns.findIndex((c) => !c.binary) });
   }, [tracker, columns]);
 
+  const selectedRows = useMemo(() => {
+    if (selectedRange) {
+      const out: number[] = [];
+      for (let r = selectedRange.minRow; r <= selectedRange.maxRow; r++) out.push(r);
+      return out;
+    }
+    return selectedCell ? [selectedCell.row] : [];
+  }, [selectedRange, selectedCell]);
+
   const handleToggleDeleteSelected = useCallback(() => {
-    if (!tracker || !selectedCell) return;
-    const r = selectedCell.row;
-    setTracker(tracker.isDeleted(r) ? tracker.undeleteRow(r) : tracker.deleteRow(r));
-  }, [tracker, selectedCell]);
+    if (!tracker || selectedRows.length === 0) return;
+    setTracker(tracker.toggleDeleteRows(selectedRows));
+  }, [tracker, selectedRows]);
 
   const handleRevert = useCallback(() => {
     setTracker((t) => t?.revertAll() ?? t);
@@ -197,11 +213,12 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
         { sql: "EXPIRE", params: [tab.key, seconds] },
       ]);
       toast.success("TTL updated");
-      reload();
+      setTtl(seconds);
+      invalidateExplorerKeys();
     } catch (e) {
       toast.error(e);
     }
-  }, [ttlInput, tab, reload]);
+  }, [ttlInput, tab, invalidateExplorerKeys]);
 
   const handlePersist = useCallback(async () => {
     try {
@@ -210,11 +227,12 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
         { sql: "PERSIST", params: [tab.key] },
       ]);
       toast.success("TTL removed");
-      reload();
+      setTtl(null);
+      invalidateExplorerKeys();
     } catch (e) {
       toast.error(e);
     }
-  }, [tab, reload]);
+  }, [tab, invalidateExplorerKeys]);
 
   const handleDeleteKeyConfirmed = useCallback(async () => {
     try {
@@ -259,7 +277,7 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
           handleAddRow();
           return true;
         case "deleteRow":
-          if (!capabilities.canDelete || !selectedCell) return false;
+          if (!capabilities.canDelete || selectedRows.length === 0) return false;
           handleToggleDeleteSelected();
           return true;
         case "refresh":
@@ -269,7 +287,7 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
           return false;
       }
     },
-    [tracker, handleSubmit, handleRevert, capabilities, handleAddRow, selectedCell, handleToggleDeleteSelected, reload],
+    [tracker, handleSubmit, handleRevert, capabilities, handleAddRow, selectedRows, handleToggleDeleteSelected, reload],
   );
 
   // Native menu items and application-wide shortcuts target the active tab through the command bus.
@@ -289,7 +307,8 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
 
   const handleGridKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
-      for (const action of actionsForEvent(e, detectPlatform())) {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      for (const action of gridActionsForEvent(e, detectPlatform())) {
         if (runAction(action)) {
           e.preventDefault();
           return;
@@ -303,6 +322,20 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
     if (capabilities.cellEdit) return null;
     return `Editing is not supported for ${tab.keyType} keys`;
   }, [capabilities.cellEdit, tab.keyType]);
+
+  const isStringEditor =
+    tab.keyType === "string" && columns.length === 1 && !columns[0].binary && !loading && rows.length === 1;
+  const stringCell = isStringEditor ? (tracker ? tracker.getValue(0, 0) : (rows[0]?.[0] ?? "")) : "";
+  const stringValue = stringCell === null ? "" : String(stringCell);
+
+  const handleFormatStringJson = useCallback(() => {
+    try {
+      const parsed = JSON.parse(stringValue);
+      handleEditCell(0, 0, JSON.stringify(parsed, null, 2));
+    } catch {
+      toast.error("Value is not valid JSON");
+    }
+  }, [stringValue, handleEditCell]);
 
   return (
     <div className="table-data-tab" style={{ display: active ? "flex" : "none" }}>
@@ -346,7 +379,7 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
           type="button"
           className="icon"
           onClick={handleToggleDeleteSelected}
-          disabled={!capabilities.canDelete || !selectedCell}
+          disabled={!capabilities.canDelete || selectedRows.length === 0}
           title={actionTitle("deleteRow", "Delete / restore row")}
         >
           −
@@ -374,16 +407,53 @@ export function KeyDataTab({ tab, active }: { tab: KeyDataTabModel; active: bool
       </div>
 
       <div className="table-body">
-        <DataGrid
-          columns={columns}
-          rows={tracker ? tracker.rows : rows}
-          editable={editable}
-          onEditCell={handleEditCell}
-          cellClass={cellClass}
-          selectedCell={selectedCell}
-          onSelectCell={setSelectedCell}
-          onKeyDown={handleGridKeyDown}
-        />
+        {isStringEditor ? (
+          <div style={{ display: "flex", flexDirection: "column", height: "100%", padding: 10, gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span className="muted" style={{ fontSize: 12 }}>
+                {stringValue.length} chars
+              </span>
+              {(stringValue.trimStart().startsWith("{") || stringValue.trimStart().startsWith("[")) && (
+                <button type="button" className="outline" onClick={handleFormatStringJson}>
+                  Format JSON
+                </button>
+              )}
+            </div>
+            <textarea
+              {...NO_AUTOCORRECT}
+              value={stringValue}
+              onChange={(e) => handleEditCell(0, 0, e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && tracker?.hasChanges) {
+                  e.preventDefault();
+                  void handleSubmit();
+                }
+              }}
+              style={{
+                flex: 1,
+                width: "100%",
+                resize: "none",
+                fontFamily: '"JetBrains Mono", "SF Mono", Menlo, Consolas, monospace',
+                fontSize: 12.5,
+                lineHeight: 1.5,
+                padding: 10,
+                boxSizing: "border-box",
+              }}
+            />
+          </div>
+        ) : (
+          <DataGrid
+            columns={columns}
+            rows={tracker ? tracker.rows : rows}
+            editable={editable}
+            onEditCell={handleEditCell}
+            cellClass={cellClass}
+            selectedCell={selectedCell}
+            onSelectCell={setSelectedCell}
+            onRangeChange={setSelectedRange}
+            onKeyDown={handleGridKeyDown}
+          />
+        )}
       </div>
 
       <div className="table-footer">

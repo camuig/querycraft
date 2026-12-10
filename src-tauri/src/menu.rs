@@ -79,6 +79,10 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         &item(app, "newConnection", "New Connection…", None)?,
         &item(app, "newConsole", "New Query Console", Some("Ctrl+Shift+Q"))?,
         &sep(app)?,
+        &item(app, "openSqlFile", "Open SQL File…", Some("CmdOrCtrl+O"))?,
+        &item(app, "saveSqlFile", "Save SQL File", Some("CmdOrCtrl+S"))?,
+        &sep(app)?,
+        &item(app, "reopenClosedTab", "Reopen Closed Tab", Some("CmdOrCtrl+Shift+T"))?,
         &item(app, "closeTab", "Close Tab", accel("Cmd+W", "Ctrl+F4"))?,
     ])?;
     #[cfg(not(target_os = "macos"))]
@@ -126,6 +130,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         &sep(app)?,
         &item(app, "refresh", "Refresh", accel("Cmd+R", "Ctrl+F5"))?,
         &item(app, "focusExplorer", "Database Explorer", accel("Cmd+1", "Alt+1"))?,
+        &item(app, "openHistory", "Query History…", accel("Cmd+Alt+E", "Ctrl+Alt+E"))?,
         &sep(app)?,
         &item(app, "nextTab", "Next Tab", accel("Cmd+Shift+]", "Alt+Right"))?,
         &item(app, "prevTab", "Previous Tab", accel("Cmd+Shift+[", "Alt+Left"))?,
@@ -134,20 +139,20 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     view.append_items(&[&sep(app)?, &PredefinedMenuItem::fullscreen(app, None)?])?;
     menu.append(&view)?;
 
+    // Items sharing an accelerator with the editor or modals (Cmd+Enter, Cmd+Backspace, Cmd+Alt+N)
+    // get none here: the frontend resolves those keys by context.
     let run = Submenu::with_items(
         app,
         "Run",
         true,
         &[
-            &item(app, "executeStatement", "Execute", Some("CmdOrCtrl+Enter"))?,
+            &item(app, "executeStatement", "Execute", None)?,
             &item(app, "executeScript", "Execute Script", Some("CmdOrCtrl+Shift+Enter"))?,
             &item(app, "cancelQuery", "Cancel Running Query", Some("CmdOrCtrl+F2"))?,
         ],
     )?;
     menu.append(&run)?;
 
-    // Items sharing an accelerator with the editor (Cmd+Enter, Cmd+Backspace) get none here:
-    // the frontend resolves those keys by context.
     let data = Submenu::with_items(
         app,
         "Data",
@@ -158,7 +163,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
             &sep(app)?,
             &item(app, "addRow", "Add Row", accel("Cmd+N", "Alt+Insert"))?,
             &item(app, "deleteRow", "Delete Row", None)?,
-            &item(app, "setNull", "Set NULL", accel("Cmd+Alt+N", "Ctrl+Alt+N"))?,
+            &item(app, "setNull", "Set NULL", None)?,
             &sep(app)?,
             &item(app, "prevPage", "Previous Page", accel("Cmd+Alt+Up", "Ctrl+Alt+Up"))?,
             &item(app, "nextPage", "Next Page", accel("Cmd+Alt+Down", "Ctrl+Alt+Down"))?,

@@ -37,17 +37,21 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design.
   as `"db"."schema"."table"` in generated SQL. Lazy loading, filtering, context menus, keyboard navigation.
 - **SQL console** — syntax highlighting and schema-aware autocomplete in the engine's dialect; run the
   statement under the cursor, the selection or the whole script; cancel running queries; multiple result
-  sets with timings. Redis/Valkey connections get a dedicated command console instead — see
+  sets with timings; open and save `.sql` files; query history browser with search and filtering; open tabs
+  and console scripts persist across restarts, with tab renaming and reopen closed tab. Redis/Valkey
+  connections get a dedicated command console instead — see
   [The Redis/Valkey console](#the-redisvalkey-console).
 - **Session per tab** — every console and data tab owns its own connection, so `USE`, transactions and
   temporary tables stay scoped to the tab, exactly like DataGrip.
-- **Results grid** — row and column virtualization, sorting, resizable columns, DataGrip-style selection
-  (drag, Shift+click, Shift+arrows, row and column selection, select all), copy as TSV/CSV with or without
-  headers, export to CSV / JSON / Excel files or copy as TSV / SQL `INSERT`. The row limit only applies to the
+- **Results grid** — row and column virtualization, sorting, resizable columns (double-click divider to
+  auto-fit), DataGrip-style selection (drag, Shift+click, Shift+arrows, row and column selection, select all),
+  in-grid search (`Cmd/Ctrl+F`), selection aggregates (`Sum`, `Avg`, `Min`, `Max`), copy as TSV/CSV with or
+  without headers, export to CSV / JSON / Excel files or copy as TSV / SQL `INSERT`. The row limit only applies to the
   grid: a file export of a truncated result re-runs the statement without the limit and writes every row, and
   clicking the `500+ rows` count in the footer runs `SELECT COUNT(*)` over the statement to show the total.
-- **Table data editing** — `WHERE` filter with column and keyword suggestions, sorting, pagination, inline
-  cell editing, add and delete rows, deferred Submit / Revert applied in a single transaction, SQL preview.
+- **Table data editing** — `WHERE` filter with column and keyword suggestions, multi-column sorting
+  (`Shift+click`), pagination, inline cell editing, multiline / JSON value viewer and editor, add, delete
+  and revert cells/rows, deferred Submit / Revert applied in a single transaction, SQL preview, and file export.
 - **Date and time editor** — date, datetime and time cells open a calendar popup next to the text field
   (DataGrip style): pick a day, step months and years, set hours / minutes / seconds, *Today* / *Now*;
   typing and pasting into the field work as usual, Enter applies, Esc cancels, an empty value saves NULL.
@@ -72,7 +76,10 @@ Shortcuts follow the DataGrip defaults for each platform.
 | Execute statement / selection | ⌘⏎ | Ctrl+Enter |
 | Execute whole script | ⇧⌘⏎ | Ctrl+Shift+Enter |
 | Cancel running query | ⌘F2 | Ctrl+F2 |
-| New query console | ⌃⇧Q | Ctrl+Shift+Q |
+| New query console | ⌃⇧Q / ⇧⌘N | Ctrl+Shift+Q / Ctrl+Shift+N |
+| Open / save `.sql` file | ⌘O / ⌘S | Ctrl+O / Ctrl+S |
+| Query history | ⌥⌘E | Ctrl+Alt+E |
+| Reopen closed tab | ⇧⌘T | Ctrl+Shift+T |
 | Refresh explorer / reload page | ⌘R | Ctrl+F5 |
 | Submit changes | ⌘⏎ | Ctrl+Enter |
 | Revert changes | ⌥⌘Z | Ctrl+Alt+Z |
@@ -90,6 +97,7 @@ Shortcuts follow the DataGrip defaults for each platform.
 | AI chat | ⇧⌘I | Ctrl+Shift+I |
 | Copy selection (TSV) | ⌘C | Ctrl+C |
 | Paste into grid | ⌘V | Ctrl+V |
+| Find in grid | ⌘F | Ctrl+F |
 | Select all cells | ⌘A | Ctrl+A |
 
 In the SQL editor: duplicate line or selection ⌘D / Ctrl+D, delete line ⌘⌫ / Ctrl+Y, move line ⌥⇧↑ / ⌥⇧↓,

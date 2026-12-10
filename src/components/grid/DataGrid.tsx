@@ -1,14 +1,17 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import type { CSSProperties, KeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CellValue, ColumnMeta } from "../../api/types";
+import { registerCommand } from "../../lib/commandBus";
 import { type CopyFormat, formatCell, rowsToClipboardText } from "../../lib/format";
+import { NO_AUTOCORRECT } from "../../lib/inputProps";
 import { expandToRange, parseClipboardTable } from "../../lib/pasteParser";
 import { toast } from "../../store/toastStore";
 import { PopupMenu } from "../common/PopupMenu";
 import { GridCell } from "./GridCell";
 import { type GridCellPos, type GridRange, useGridSelection } from "./useGridSelection";
+import { ValueViewerModal } from "./ValueViewerModal";
 import "../../styles/grid.css";
 
 export type { GridCellPos, GridRange } from "./useGridSelection";
@@ -27,7 +30,7 @@ export interface DataGridProps {
   getCellValue?: (row: number, col: number) => CellValue;
   cellClass?: (row: number, col: number) => string | undefined;
   sort?: { column: number; dir: "asc" | "desc" } | null;
-  onSort?: (column: number) => void;
+  onSort?: (column: number, multi?: boolean) => void;
   selectedCell?: GridCellPos | null;
   onSelectCell?: (cell: GridCellPos | null) => void;
   editable?: boolean;
@@ -73,18 +76,20 @@ function measureTextWidth(text: string): number {
   return measureCanvasCtx.measureText(text).width;
 }
 
-function computeColumnWidths(columns: ColumnMeta[], rows: CellValue[][]): number[] {
+function measureColumnWidth(col: ColumnMeta, rows: CellValue[][], colIndex: number): number {
   const sampleCount = Math.min(rows.length, 50);
-  return columns.map((col, c) => {
-    let max = measureTextWidth(col.name);
-    for (let r = 0; r < sampleCount; r++) {
-      const raw = formatCell(rows[r]?.[c] ?? null, col);
-      const text = raw.length > 60 ? raw.slice(0, 60) : raw;
-      const w = measureTextWidth(text);
-      if (w > max) max = w;
-    }
-    return clamp(Math.ceil(max) + 26, 60, MAX_AUTO_COLUMN_WIDTH);
-  });
+  let max = measureTextWidth(col.name);
+  for (let r = 0; r < sampleCount; r++) {
+    const raw = formatCell(rows[r]?.[colIndex] ?? null, col);
+    const text = raw.length > 60 ? raw.slice(0, 60) : raw;
+    const w = measureTextWidth(text);
+    if (w > max) max = w;
+  }
+  return clamp(Math.ceil(max) + 26, 60, MAX_AUTO_COLUMN_WIDTH);
+}
+
+function computeColumnWidths(columns: ColumnMeta[], rows: CellValue[][]): number[] {
+  return columns.map((col, c) => measureColumnWidth(col, rows, c));
 }
 
 /** Virtualized grid (rows and columns) with selection, editing, and copying. */
@@ -105,18 +110,18 @@ export function DataGrid(props: DataGridProps) {
     contextMenuItems,
   } = props;
 
+  const gridRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const headerInnerRef = useRef<HTMLDivElement | null>(null);
   const gutterInnerRef = useRef<HTMLDivElement | null>(null);
 
   const [widths, setWidths] = useState<number[] | null>(null);
   const hasRows = rows.length > 0;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure on column changes and on the first rows only
+  const colSignature = columns.map((c) => `${c.name}:${c.typeName}`).join("\0");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure only when the column signature changes or the first rows arrive
   useEffect(() => {
     setWidths(computeColumnWidths(columns, rows));
-    // Widths are measured when the column set changes (new query / table) and once more when the
-    // first rows arrive, since the data tab may render the new columns before its rows are ready.
-  }, [columns, hasRows]);
+  }, [colSignature, hasRows]);
 
   const colWidths = widths && widths.length === columns.length ? widths : columns.map(() => 120);
   const gutterWidth = Math.max(44, String(rows.length).length * 9 + 20);
@@ -127,12 +132,35 @@ export function DataGrid(props: DataGridProps) {
   );
 
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; row: number; col: number } | null>(null);
+  const [viewerCell, setViewerCell] = useState<GridCellPos | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchIndex, setSearchIndex] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   useEffect(() => {
     if (!contextMenu) return;
     const close = () => setContextMenu(null);
     window.addEventListener("mousedown", close);
     return () => window.removeEventListener("mousedown", close);
   }, [contextMenu]);
+
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!searchOpen || !q) return [] as GridCellPos[];
+    const matches: GridCellPos[] = [];
+    for (let r = 0; r < rows.length; r++) {
+      for (let c = 0; c < columns.length; c++) {
+        const v = getValue(r, c);
+        if (v === null) continue;
+        if (String(v).toLowerCase().includes(q)) matches.push({ row: r, col: c });
+      }
+    }
+    return matches;
+  }, [searchOpen, searchQuery, rows.length, columns.length, getValue]);
+
+  const safeSearchIndex = searchMatches.length > 0 ? searchIndex % searchMatches.length : 0;
+  const currentSearchMatch = searchMatches[safeSearchIndex] ?? null;
+  const searchMatchKeys = useMemo(() => new Set(searchMatches.map((m) => `${m.row}:${m.col}`)), [searchMatches]);
 
   const copyRange = useCallback(
     (range: GridRange, format: CopyFormat, withHeaders: boolean) => {
@@ -215,6 +243,21 @@ export function DataGrid(props: DataGridProps) {
     colVirtualizer.scrollToIndex(sel.selection.focus.col, { align: "auto" });
   }, [sel.selection?.focus.row, sel.selection?.focus.col]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: scroll to the active search hit
+  useEffect(() => {
+    if (!currentSearchMatch) return;
+    rowVirtualizer.scrollToIndex(currentSearchMatch.row, { align: "auto" });
+    colVirtualizer.scrollToIndex(currentSearchMatch.col, { align: "auto" });
+  }, [currentSearchMatch?.row, currentSearchMatch?.col]);
+
+  const stepSearch = useCallback(
+    (delta: 1 | -1) => {
+      if (searchMatches.length === 0) return;
+      setSearchIndex((i) => (i + delta + searchMatches.length) % searchMatches.length);
+    },
+    [searchMatches.length],
+  );
+
   const handleScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -249,6 +292,33 @@ export function DataGrid(props: DataGridProps) {
     [colWidths, columns],
   );
 
+  const handleResizeDoubleClick = useCallback(
+    (e: ReactMouseEvent, colIndex: number) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const col = columns[colIndex];
+      if (!col) return;
+      const fitted = measureColumnWidth(col, rows, colIndex);
+      setWidths((w) => {
+        const base = w && w.length === columns.length ? w.slice() : columns.map(() => 120);
+        base[colIndex] = fitted;
+        return base;
+      });
+    },
+    [columns, rows],
+  );
+
+  useEffect(() => {
+    if (!editable) return;
+    return registerCommand("setNull", () => {
+      const el = gridRef.current;
+      if (!el?.contains(document.activeElement)) return false;
+      if (!sel.range) return false;
+      handleSetNullRange(sel.range);
+      return true;
+    });
+  }, [editable, sel.range, handleSetNullRange]);
+
   const totalWidth = colVirtualizer.getTotalSize();
   const totalHeight = rowVirtualizer.getTotalSize();
 
@@ -271,6 +341,16 @@ export function DataGrid(props: DataGridProps) {
 
   const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const mod = e.metaKey || e.ctrlKey;
+    if (mod && e.code === "KeyF" && !sel.editingCell) {
+      e.preventDefault();
+      e.stopPropagation();
+      setSearchOpen(true);
+      window.setTimeout(() => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }, 0);
+      return;
+    }
     if (mod && (e.key === "v" || e.key === "V") && editable && onPaste && !sel.editingCell) {
       e.preventDefault();
       if (pasteInFlight.current) return;
@@ -289,6 +369,7 @@ export function DataGrid(props: DataGridProps) {
 
   return (
     <div
+      ref={gridRef}
       className="data-grid"
       tabIndex={0}
       onMouseDown={(e) => {
@@ -308,6 +389,70 @@ export function DataGrid(props: DataGridProps) {
         handlePasteText(text);
       }}
     >
+      {searchOpen && (
+        <div
+          className="grid-search-bar"
+          onMouseDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          <input
+            ref={searchInputRef}
+            {...NO_AUTOCORRECT}
+            placeholder="Find in grid…"
+            value={searchQuery}
+            onChange={(e) => {
+              setSearchQuery(e.target.value);
+              setSearchIndex(0);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                stepSearch(e.shiftKey ? -1 : 1);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setSearchOpen(false);
+                gridRef.current?.focus();
+              }
+            }}
+          />
+          <span className="muted" style={{ fontSize: 12, minWidth: 56 }}>
+            {searchQuery.trim()
+              ? searchMatches.length > 0
+                ? `${safeSearchIndex + 1} / ${searchMatches.length}`
+                : "0 / 0"
+              : ""}
+          </span>
+          <button
+            type="button"
+            className="icon"
+            disabled={searchMatches.length === 0}
+            onClick={() => stepSearch(-1)}
+            title="Previous match (Shift+Enter)"
+          >
+            ▲
+          </button>
+          <button
+            type="button"
+            className="icon"
+            disabled={searchMatches.length === 0}
+            onClick={() => stepSearch(1)}
+            title="Next match (Enter)"
+          >
+            ▼
+          </button>
+          <button
+            type="button"
+            className="icon"
+            onClick={() => {
+              setSearchOpen(false);
+              gridRef.current?.focus();
+            }}
+            title="Close (Esc)"
+          >
+            ✕
+          </button>
+        </div>
+      )}
       <div className="grid-header-row">
         <div className="grid-corner" style={{ width: gutterWidth }} />
         <div className="grid-header-viewport">
@@ -340,7 +485,7 @@ export function DataGrid(props: DataGridProps) {
                         onMouseDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
-                          onSort(vc.index);
+                          onSort(vc.index, e.shiftKey);
                         }}
                       >
                         {sorted ? (sort!.dir === "asc" ? "▲" : "▼") : "⇅"}
@@ -348,7 +493,11 @@ export function DataGrid(props: DataGridProps) {
                     )}
                   </div>
                   <div className="grid-header-type muted">{col.typeName.toLowerCase()}</div>
-                  <div className="grid-col-resize" onMouseDown={(e) => handleResizeMouseDown(e, vc.index)} />
+                  <div
+                    className="grid-col-resize"
+                    onMouseDown={(e) => handleResizeMouseDown(e, vc.index)}
+                    onDoubleClick={(e) => handleResizeDoubleClick(e, vc.index)}
+                  />
                 </div>
               );
             })}
@@ -388,7 +537,15 @@ export function DataGrid(props: DataGridProps) {
                   const r = vr.index;
                   const c = vc.index;
                   const alt = r % 2 === 1 ? "row-alt" : "";
-                  const extra = [alt, cellClass?.(r, c) ?? ""].filter(Boolean).join(" ");
+                  const cellVal = getValue(r, c);
+                  const searchKey = `${r}:${c}`;
+                  const isCurrentMatch = currentSearchMatch?.row === r && currentSearchMatch?.col === c;
+                  const searchClass = isCurrentMatch
+                    ? "cell-search-current"
+                    : searchMatchKeys.has(searchKey)
+                      ? "cell-search-match"
+                      : "";
+                  const extra = [alt, cellClass?.(r, c) ?? "", searchClass].filter(Boolean).join(" ");
                   const editingHere = sel.editingCell?.row === r && sel.editingCell?.col === c;
                   const style: CSSProperties = {
                     position: "absolute",
@@ -400,7 +557,7 @@ export function DataGrid(props: DataGridProps) {
                   return (
                     <GridCell
                       key={`${vr.key}:${vc.key}`}
-                      value={getValue(r, c)}
+                      value={cellVal}
                       meta={columns[c]}
                       editable={!!editable}
                       editing={editingHere}
@@ -411,7 +568,15 @@ export function DataGrid(props: DataGridProps) {
                       style={style}
                       onMouseDown={(e) => sel.handleCellMouseDown(r, c, e)}
                       onMouseEnter={() => sel.handleCellMouseEnter(r, c)}
-                      onDoubleClick={() => sel.handleCellDoubleClick(r, c)}
+                      onDoubleClick={() => {
+                        const cellEditable = !!editable && !columns[c]?.binary;
+                        const multiline = typeof cellVal === "string" && cellVal.includes("\n");
+                        if (!cellEditable || multiline) {
+                          setViewerCell({ row: r, col: c });
+                        } else {
+                          sel.handleCellDoubleClick(r, c);
+                        }
+                      }}
                       onCommit={(v, advance) => sel.commitEdit(v, advance)}
                       onCancel={sel.cancelEdit}
                       onContextMenu={(e) => {
@@ -453,6 +618,10 @@ export function DataGrid(props: DataGridProps) {
             );
             return (
               <>
+                {item(editable && !columns[contextMenu.col]?.binary ? "View / Edit value…" : "View value…", () =>
+                  setViewerCell({ row: contextMenu.row, col: contextMenu.col }),
+                )}
+                <div className="divider" />
                 {item("Copy", () => copyRange(range, "tsv", false))}
                 {item("Copy as CSV", () => copyRange(range, "csv", false))}
                 {item("Copy with headers (TSV)", () => copyRange(range, "tsv", true))}
@@ -483,6 +652,19 @@ export function DataGrid(props: DataGridProps) {
             );
           })()}
         </PopupMenu>
+      )}
+
+      {viewerCell && columns[viewerCell.col] && (
+        <ValueViewerModal
+          column={columns[viewerCell.col]}
+          value={getValue(viewerCell.row, viewerCell.col)}
+          editable={!!editable && !columns[viewerCell.col].binary}
+          onApply={(v) => onEditCell?.(viewerCell.row, viewerCell.col, v)}
+          onClose={() => {
+            setViewerCell(null);
+            gridRef.current?.focus();
+          }}
+        />
       )}
     </div>
   );

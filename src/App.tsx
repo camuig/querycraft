@@ -3,6 +3,7 @@ import { syncThemeMenu } from "./api/menu";
 import { AppShell } from "./components/layout/AppShell";
 import { useConnectionsStore } from "./store/connectionsStore";
 import { selectResolvedTheme, useSettingsStore } from "./store/settingsStore";
+import { useTabsStore } from "./store/tabsStore";
 import { toast } from "./store/toastStore";
 import { useUpdateStore } from "./store/updateStore";
 
@@ -31,7 +32,12 @@ export default function App() {
   }, [setSystemDark]);
 
   useEffect(() => {
-    load().catch(toast.error);
+    load()
+      .then(() => {
+        const validIds = new Set(useConnectionsStore.getState().configs.map((c) => c.id));
+        useTabsStore.getState().pruneOrphanedTabs(validIds);
+      })
+      .catch(toast.error);
   }, [load]);
 
   // Startup update check; skipped for `tauri dev`, which runs outside an installed bundle.

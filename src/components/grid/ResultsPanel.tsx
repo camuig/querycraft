@@ -1,9 +1,11 @@
 import { useMemo, useState } from "react";
 import { countQuery } from "../../api/commands";
-import type { CellValue, DbKind, StatementResult } from "../../api/types";
+import type { CellValue, ColumnMeta, DbKind, StatementResult } from "../../api/types";
+import { isNumericType } from "../../lib/format";
+import { computeSelectionStats, formatSelectionStats } from "../../lib/gridStats";
 import { newId } from "../../lib/ids";
 import { toast } from "../../store/toastStore";
-import { DataGrid } from "./DataGrid";
+import { DataGrid, type GridRange } from "./DataGrid";
 import { ExportMenu, type FullResultSource } from "./ExportMenu";
 
 interface SortState {
@@ -34,16 +36,39 @@ export interface ResultsPanelProps {
   session?: Omit<FullResultSource, "sql">;
 }
 
-/** null always first, numbers compared numerically, everything else via localeCompare. */
-function compareCell(a: CellValue, b: CellValue, dir: 1 | -1): number {
+const INTEGER_STR_RE = /^-?\d+$/;
+
+/** null always first, numbers/numeric strings compared numerically, everything else via localeCompare. */
+function compareCell(a: CellValue, b: CellValue, dir: 1 | -1, typeName?: string): number {
   if (a === null && b === null) return 0;
   if (a === null) return -1;
   if (b === null) return 1;
   let cmp: number;
   if (typeof a === "number" && typeof b === "number") cmp = a - b;
   else if (typeof a === "boolean" && typeof b === "boolean") cmp = Number(a) - Number(b);
-  else cmp = String(a).localeCompare(String(b));
+  else if (isNumericType(typeName)) {
+    const sa = String(a).trim();
+    const sb = String(b).trim();
+    if (INTEGER_STR_RE.test(sa) && INTEGER_STR_RE.test(sb)) {
+      const ba = BigInt(sa);
+      const bb = BigInt(sb);
+      cmp = ba < bb ? -1 : ba > bb ? 1 : 0;
+    } else {
+      const na = Number(sa);
+      const nb = Number(sb);
+      cmp = Number.isFinite(na) && Number.isFinite(nb) ? na - nb : sa.localeCompare(sb);
+    }
+  } else cmp = String(a).localeCompare(String(b));
   return cmp * dir;
+}
+
+function inferTableTarget(columns: ColumnMeta[]): { table?: string; database?: string | null } {
+  const tables = new Set(columns.map((c) => c.table).filter((t): t is string => !!t));
+  if (tables.size !== 1) return {};
+  const [table] = tables;
+  const databases = new Set(columns.map((c) => c.database).filter((d): d is string => !!d));
+  const database = databases.size === 1 ? [...databases][0] : undefined;
+  return { table, database };
 }
 
 function titleFor(r: StatementResult, i: number): string {
@@ -58,6 +83,7 @@ export function ResultsPanel(props: ResultsPanelProps) {
   const [activeIndex, setActiveIndex] = useState(0);
   const [sortByResult, setSortByResult] = useState<Record<number, SortState | null>>({});
   const [counts, setCounts] = useState<Counts>({ results, byIndex: {} });
+  const [selectedRange, setSelectedRange] = useState<GridRange | null>(null);
 
   const safeIndex = activeIndex < results.length ? activeIndex : 0;
   const active = results[safeIndex] as StatementResult | undefined;
@@ -89,10 +115,21 @@ export function ResultsPanel(props: ResultsPanelProps) {
   const order = useMemo(() => {
     if (active?.kind !== "rows" || !sortState) return null;
     const dir = sortState.dir === "asc" ? 1 : -1;
+    const typeName = active.columns[sortState.column]?.typeName;
     const idx = active.rows.map((_, i) => i);
-    idx.sort((a, b) => compareCell(active.rows[a][sortState.column], active.rows[b][sortState.column], dir));
+    idx.sort((a, b) => compareCell(active.rows[a][sortState.column], active.rows[b][sortState.column], dir, typeName));
     return idx;
   }, [active, sortState]);
+
+  const sortedRows = useMemo(
+    () => (active?.kind === "rows" ? (order ? order.map((i) => active.rows[i]) : active.rows) : []),
+    [active, order],
+  );
+  const inferredTarget = active?.kind === "rows" ? inferTableTarget(active.columns) : {};
+  const selectionSummary = useMemo(() => {
+    if (active?.kind !== "rows") return "";
+    return formatSelectionStats(computeSelectionStats(selectedRange, (r, c) => sortedRows[r]?.[c] ?? null));
+  }, [active?.kind, selectedRange, sortedRows]);
 
   if (!active) {
     return (
@@ -112,8 +149,6 @@ export function ResultsPanel(props: ResultsPanelProps) {
       return { ...prev, [safeIndex]: next };
     });
   }
-
-  const sortedRows = active.kind === "rows" ? (order ? order.map((i) => active.rows[i]) : active.rows) : [];
 
   return (
     <div className="results-panel">
@@ -156,7 +191,13 @@ export function ResultsPanel(props: ResultsPanelProps) {
       {active.kind === "rows" && (
         <>
           <div className="results-body">
-            <DataGrid columns={active.columns} rows={sortedRows} sort={sortState} onSort={handleSort} />
+            <DataGrid
+              columns={active.columns}
+              rows={sortedRows}
+              sort={sortState}
+              onSort={handleSort}
+              onRangeChange={setSelectedRange}
+            />
           </div>
           <div className="results-footer">
             <span>
@@ -180,6 +221,7 @@ export function ResultsPanel(props: ResultsPanelProps) {
               )}
             </span>
             <span className="muted">{active.durationMs} ms</span>
+            {selectionSummary && <span className="muted">{selectionSummary}</span>}
             <div className="spacer" />
             {active.truncated && onLoadMore && (
               <button type="button" className="outline" onClick={() => onLoadMore(safeIndex)}>
@@ -190,7 +232,9 @@ export function ResultsPanel(props: ResultsPanelProps) {
               columns={active.columns}
               rows={sortedRows}
               kind={kind}
-              fileBaseName={`result_${safeIndex + 1}`}
+              table={inferredTarget.table}
+              database={inferredTarget.database ?? session?.database}
+              fileBaseName={inferredTarget.table ?? `result_${safeIndex + 1}`}
               fullResult={active.truncated && session ? { ...session, sql: active.sql } : undefined}
             />
           </div>

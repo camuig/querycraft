@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { registerCommand } from "../../lib/commandBus";
 import { NO_AUTOCORRECT } from "../../lib/inputProps";
 import { actionTitle } from "../../lib/keymap";
+import { useSettingsStore } from "../../store/settingsStore";
 import { ContextMenu } from "./ContextMenu";
 import { TreeRow } from "./TreeRow";
 import { useExplorerTree } from "./useExplorerTree";
@@ -28,8 +29,30 @@ export function ExplorerPanel() {
 
   useEffect(() => {
     const offs = [
-      registerCommand("focusExplorer", () => parentRef.current?.focus()),
+      registerCommand("focusExplorer", () => {
+        const { explorerOpen, setExplorerOpen } = useSettingsStore.getState();
+        const activeEl = document.activeElement;
+        const inExplorer = activeEl instanceof HTMLElement && !!activeEl.closest("[data-explorer]");
+        if (!explorerOpen) {
+          setExplorerOpen(true);
+          window.setTimeout(() => parentRef.current?.focus(), 0);
+        } else if (inExplorer) {
+          setExplorerOpen(false);
+        } else {
+          parentRef.current?.focus();
+        }
+      }),
       registerCommand("refresh", () => {
+        const activeEl = document.activeElement;
+        if (
+          activeEl instanceof HTMLElement &&
+          !activeEl.closest("[data-explorer]") &&
+          (activeEl.closest(".cm-editor") ||
+            activeEl instanceof HTMLInputElement ||
+            activeEl instanceof HTMLTextAreaElement)
+        ) {
+          return false;
+        }
         if (!explorer.selectedConnectionId) return false;
         handleRefreshSelected();
       }),

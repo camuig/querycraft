@@ -1,3 +1,5 @@
+import { open } from "@tauri-apps/plugin-dialog";
+import { readTextFile } from "@tauri-apps/plugin-fs";
 import { useEffect } from "react";
 import { onMenuAction } from "../../api/menu";
 import { dispatchCommand, registerCommand } from "../../lib/commandBus";
@@ -6,6 +8,7 @@ import { useConnectionsStore } from "../../store/connectionsStore";
 import { useExplorerStore } from "../../store/explorerStore";
 import { useSettingsStore } from "../../store/settingsStore";
 import { useTabsStore } from "../../store/tabsStore";
+import { toast } from "../../store/toastStore";
 import { useUpdateStore } from "../../store/updateStore";
 
 /** Actions that are safe to trigger while the focus is inside a text field or the SQL editor. */
@@ -15,6 +18,10 @@ const ALLOWED_IN_TEXT_FIELDS = new Set<AppAction>([
   "cancelQuery",
   "newConsole",
   "newConnection",
+  "openSqlFile",
+  "saveSqlFile",
+  "reopenClosedTab",
+  "openHistory",
   "refresh",
   "submitChanges",
   "revertChanges",
@@ -40,6 +47,24 @@ function isTextField(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+function isModalOpen(): boolean {
+  return document.querySelector(".modal-backdrop") !== null;
+}
+
+function resolveConsoleTarget(): { connectionId: string; database: string | null } | null {
+  const { tabs, activeTabId } = useTabsStore.getState();
+  const activeTab = tabs.find((t) => t.id === activeTabId);
+  const explorer = useExplorerStore.getState();
+  if (activeTab) {
+    const db = "database" in activeTab ? activeTab.database : null;
+    return { connectionId: activeTab.connectionId, database: db };
+  }
+  if (explorer.selectedConnectionId) {
+    return { connectionId: explorer.selectedConnectionId, database: explorer.selectedDatabase };
+  }
+  return null;
+}
+
 /**
  * Wires the DataGrip-style keymap and the native menu to the command bus and
  * registers the application-level commands (tabs, console, settings).
@@ -50,14 +75,45 @@ export function useAppCommands() {
   useEffect(() => {
     const offs = [
       registerCommand("openSettings", () => useSettingsStore.getState().openDialog()),
+      registerCommand("openHistory", () => useSettingsStore.getState().openHistory()),
       registerCommand("checkForUpdates", () => void useUpdateStore.getState().check(true)),
       registerCommand("newConnection", () => useConnectionsStore.getState().openDialog("new")),
       registerCommand("newConsole", () => {
-        const explorer = useExplorerStore.getState();
-        const cid = explorer.selectedConnectionId;
-        if (!cid || useConnectionsStore.getState().runtime[cid]?.status !== "connected") return false;
-        useTabsStore.getState().openConsole(cid, explorer.selectedDatabase);
+        const target = resolveConsoleTarget();
+        if (!target) return false;
+        useTabsStore.getState().openConsole(target.connectionId, target.database);
       }),
+      registerCommand("openSqlFile", () => {
+        const target =
+          resolveConsoleTarget() ??
+          (() => {
+            const first = useConnectionsStore.getState().configs[0];
+            return first ? { connectionId: first.id, database: first.database } : null;
+          })();
+        if (!target) {
+          toast.info("Create a connection first before opening a SQL file");
+          return false;
+        }
+        void (async () => {
+          try {
+            const selected = await open({
+              multiple: false,
+              directory: false,
+              filters: [{ name: "SQL files", extensions: ["sql", "txt"] }],
+            });
+            if (typeof selected !== "string") return;
+            const sql = await readTextFile(selected);
+            const title = selected.split(/[/\\]/).pop() || selected;
+            useTabsStore.getState().openConsole(target.connectionId, target.database, sql, {
+              title,
+              filePath: selected,
+            });
+          } catch (e) {
+            toast.error(e);
+          }
+        })();
+      }),
+      registerCommand("reopenClosedTab", () => useTabsStore.getState().reopenClosedTab()),
       registerCommand("closeTab", () => {
         const { activeTabId, closeTab } = useTabsStore.getState();
         if (!activeTabId) return false;
@@ -77,8 +133,8 @@ export function useAppCommands() {
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      // A component (editor, grid, dialog) already consumed the key.
-      if (e.defaultPrevented) return;
+      // A component (editor, grid, dialog) already consumed the key, or a modal dialog is open.
+      if (e.defaultPrevented || isModalOpen()) return;
       const actions = actionsForEvent(e, platform);
       if (actions.length === 0) return;
       const inText = isTextField(e.target);
@@ -102,6 +158,7 @@ export function useAppCommands() {
         useSettingsStore.getState().setTheme(id.slice("theme:".length) as "system" | "light" | "dark");
         return;
       }
+      if (isModalOpen()) return;
       dispatchCommand(id as AppAction, platform);
     }).then((off) => {
       if (disposed) off();

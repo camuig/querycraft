@@ -41,6 +41,12 @@ interface SettingsState {
   aiChatOpen: boolean;
   /** Width of the AI chat panel, as a percentage of the main layout. */
   aiChatWidth: number;
+  /** Whether the database explorer panel is open. */
+  explorerOpen: boolean;
+  /** Width of the database explorer panel, as a percentage of the main layout. */
+  explorerWidth: number;
+  /** Whether the query history dialog is open. Not persisted. */
+  historyOpen: boolean;
   setTheme: (theme: ThemePreference) => void;
   setSystemDark: (dark: boolean) => void;
   setMaxRows: (n: number) => void;
@@ -56,6 +62,10 @@ interface SettingsState {
   setAiInlineModel: (providerId: string, model: string) => void;
   setAiChatOpen: (open: boolean) => void;
   setAiChatWidth: (percent: number) => void;
+  setExplorerOpen: (open: boolean) => void;
+  setExplorerWidth: (percent: number) => void;
+  openHistory: () => void;
+  closeHistory: () => void;
 }
 
 function readSystemDark(): boolean {
@@ -81,6 +91,9 @@ export const useSettingsStore = create<SettingsState>()(
       aiInlineModels: {},
       aiChatOpen: false,
       aiChatWidth: 28,
+      explorerOpen: true,
+      explorerWidth: 22,
+      historyOpen: false,
       setTheme: (theme) => set({ theme }),
       setSystemDark: (systemDark) => set({ systemDark }),
       setMaxRows: (maxRows) => set({ maxRows }),
@@ -99,6 +112,10 @@ export const useSettingsStore = create<SettingsState>()(
         set((s) => ({ aiInlineModels: { ...s.aiInlineModels, [providerId]: model } })),
       setAiChatOpen: (aiChatOpen) => set({ aiChatOpen }),
       setAiChatWidth: (percent) => set({ aiChatWidth: Math.min(50, Math.max(18, percent)) }),
+      setExplorerOpen: (explorerOpen) => set({ explorerOpen }),
+      setExplorerWidth: (percent) => set({ explorerWidth: Math.min(50, Math.max(12, percent)) }),
+      openHistory: () => set({ historyOpen: true }),
+      closeHistory: () => set({ historyOpen: false }),
     }),
     {
       name: "querycraft-settings",
@@ -114,6 +131,8 @@ export const useSettingsStore = create<SettingsState>()(
         aiInlineModels: s.aiInlineModels,
         aiChatOpen: s.aiChatOpen,
         aiChatWidth: s.aiChatWidth,
+        explorerOpen: s.explorerOpen,
+        explorerWidth: s.explorerWidth,
       }),
     },
   ),

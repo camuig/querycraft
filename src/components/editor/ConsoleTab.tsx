@@ -1,17 +1,19 @@
 import type { EditorView } from "@codemirror/view";
+import { save } from "@tauri-apps/plugin-dialog";
+import { writeTextFile } from "@tauri-apps/plugin-fs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import * as api from "../../api/commands";
 import type { ExecuteRequest, StatementResult } from "../../api/types";
 import { gatherSchemaContext } from "../../lib/ai/gather";
 import { buildInlineSystemPrompt, buildInlineUserMessage, cleanCompletion } from "../../lib/ai/inline";
-import { registerCommand } from "../../lib/commandBus";
+import { dispatchCommand, registerCommand } from "../../lib/commandBus";
 import { commandAtCursor } from "../../lib/commandSplit";
 import { dialectFor } from "../../lib/dialect";
 import { registerConsoleEditor } from "../../lib/editorRegistry";
 import { newId } from "../../lib/ids";
 import { actionTitle } from "../../lib/keymap";
-import { statementAtCursor } from "../../lib/sqlSplit";
+import { splitOptionsFor, statementAtCursor } from "../../lib/sqlSplit";
 import { getInlineAiConfig, useAiStore } from "../../store/aiStore";
 import { selectConnectionAiAccess, selectConnectionKind, useConnectionsStore } from "../../store/connectionsStore";
 import { useExplorerStore } from "../../store/explorerStore";
@@ -31,6 +33,8 @@ import { useAiChatActions } from "./useAiChatActions";
 /** SQL console tab: toolbar (run / cancel / database), editor on top, results below. */
 export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: boolean }) {
   const updateConsole = useTabsStore((s) => s.updateConsole);
+  const setTabDirty = useTabsStore((s) => s.setTabDirty);
+  const setTabRunning = useTabsStore((s) => s.setTabRunning);
   const connect = useConnectionsStore((s) => s.connect);
   const kind = useConnectionsStore(selectConnectionKind(tab.connectionId));
   const aiAccess = useConnectionsStore(selectConnectionAiAccess(tab.connectionId));
@@ -55,9 +59,11 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
 
   const editorRef = useRef<EditorView | null>(null);
   const [localSql, setLocalSql] = useState(tab.sql);
+  const [savedFileSql, setSavedFileSql] = useState<string | null>(tab.filePath ? tab.sql : null);
   const [redisKeys, setRedisKeys] = useState<string[]>([]);
   const [results, setResults] = useState<StatementResult[]>([]);
   const [running, setRunning] = useState(false);
+  const runningRef = useRef(false);
   const [elapsedMs, setElapsedMs] = useState<number | null>(null);
   const currentQueryId = useRef<string | null>(null);
   const saveTimer = useRef<number | undefined>(undefined);
@@ -95,6 +101,17 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
     saveTimer.current = window.setTimeout(() => updateConsole(tab.id, { sql: localSql }), 300);
     return () => window.clearTimeout(saveTimer.current);
   }, [localSql, tab.id, updateConsole]);
+
+  useEffect(() => {
+    setTabRunning(tab.id, running);
+    return () => setTabRunning(tab.id, false);
+  }, [tab.id, running, setTabRunning]);
+
+  useEffect(() => {
+    const dirty = tab.filePath ? localSql !== savedFileSql : false;
+    setTabDirty(tab.id, dirty);
+    return () => setTabDirty(tab.id, false);
+  }, [tab.id, tab.filePath, localSql, savedFileSql, setTabDirty]);
 
   useEffect(() => {
     if (runtimeStatus === "connected") loadDatabases(tab.connectionId).catch(() => undefined);
@@ -240,16 +257,19 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
 
   const runSql = useCallback(
     async (sql: string, rowsLimit: number, databaseOverride?: string | null) => {
-      if (!sql.trim()) return;
+      if (!sql.trim() || runningRef.current) return;
+      runningRef.current = true;
+      setRunning(true);
       try {
         await ensureConnected();
       } catch (e) {
+        runningRef.current = false;
+        setRunning(false);
         toast.error(e);
         return;
       }
       const queryId = newId();
       currentQueryId.current = queryId;
-      setRunning(true);
       const started = performance.now();
       try {
         const request: ExecuteRequest = {
@@ -284,6 +304,7 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
         ]);
         toast.error(e);
       } finally {
+        runningRef.current = false;
         setRunning(false);
         setElapsedMs(Math.round(performance.now() - started));
         currentQueryId.current = null;
@@ -294,6 +315,7 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
 
   const handleExecute = useCallback(
     (mode: "current" | "all") => {
+      if (runningRef.current) return;
       const view = editorRef.current;
       const text = view ? view.state.doc.toString() : localSql;
       let sqlToRun: string;
@@ -308,9 +330,10 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
         sqlToRun = cmd ? cmd.sql : "";
       } else {
         const pos = sel ? sel.head : text.length;
-        const stmt = statementAtCursor(text, pos, { dollarQuoting: kind === "postgres" });
-        sqlToRun = stmt ? stmt.sql : text;
+        const stmt = statementAtCursor(text, pos, splitOptionsFor(kind));
+        sqlToRun = stmt ? stmt.sql : "";
       }
+      if (!sqlToRun.trim()) return;
       void runSql(sqlToRun, maxRows);
     },
     [localSql, maxRows, runSql, kind, isRedis],
@@ -321,6 +344,28 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
       api.cancelQuery(tab.connectionId, currentQueryId.current).catch(() => undefined);
     }
   }, [tab.connectionId]);
+
+  const handleSaveFile = useCallback(async () => {
+    const content = editorRef.current ? editorRef.current.state.doc.toString() : localSql;
+    try {
+      let targetPath = tab.filePath ?? null;
+      if (!targetPath) {
+        const chosen = await save({
+          defaultPath: `${tab.title}.sql`,
+          filters: [{ name: "SQL files", extensions: ["sql"] }],
+        });
+        if (!chosen) return;
+        targetPath = chosen;
+      }
+      await writeTextFile(targetPath, content);
+      const title = targetPath.split(/[/\\]/).pop() || tab.title;
+      updateConsole(tab.id, { sql: content, filePath: targetPath, title });
+      setSavedFileSql(content);
+      toast.success(`Saved ${title}`);
+    } catch (e) {
+      toast.error(e);
+    }
+  }, [localSql, tab.filePath, tab.id, tab.title, updateConsole]);
 
   // Menu items and global shortcuts reach the active console through the command bus.
   useEffect(() => {
@@ -337,6 +382,9 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
       registerCommand("cancelQuery", () => {
         if (!running) return false;
         handleCancel();
+      }),
+      registerCommand("saveSqlFile", () => {
+        void handleSaveFile();
       }),
       registerCommand("aiGenerate", () => {
         if (aiAccess === "off") return false;
@@ -359,6 +407,7 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
     running,
     handleExecute,
     handleCancel,
+    handleSaveFile,
     aiAccess,
     aiAssist.openGenerate,
     aiChatActions.explain,
@@ -366,21 +415,55 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
   ]);
 
   const handleLoadMore = useCallback(
-    (index: number) => {
+    async (index: number) => {
       const r = results[index];
-      if (!r) return;
-      void runSql(r.sql, Math.min(maxRows * 2, 20000));
+      if (!r || runningRef.current) return;
+      const nextLimit = Math.min(Math.max(r.rows.length * 2, maxRows * 2), 20000);
+      runningRef.current = true;
+      setRunning(true);
+      const queryId = newId();
+      currentQueryId.current = queryId;
+      const started = performance.now();
+      try {
+        await ensureConnected();
+        const res = await api.executeQuery({
+          connectionId: tab.connectionId,
+          sessionId: tab.sessionId,
+          queryId,
+          sql: r.sql,
+          maxRows: nextLimit,
+          database: tab.database,
+          stopOnError: true,
+        });
+        const replacement = res[0];
+        if (replacement) {
+          setResults((prev) => prev.map((item, i) => (i === index ? replacement : item)));
+          const count = replacement.kind === "rows" ? replacement.rows.length : replacement.affectedRows;
+          setStatusMessage(`${count} rows in ${Math.round(performance.now() - started)} ms`);
+          if (replacement.kind === "error") toast.error(replacement.error ?? "Execution error");
+        }
+      } catch (e) {
+        toast.error(e);
+      } finally {
+        runningRef.current = false;
+        setRunning(false);
+        setElapsedMs(Math.round(performance.now() - started));
+        currentQueryId.current = null;
+      }
     },
-    [results, maxRows, runSql],
+    [results, maxRows, ensureConnected, tab.connectionId, tab.sessionId, tab.database, setStatusMessage],
   );
 
   const handleDatabaseChange = useCallback(
     (db: string) => {
-      updateConsole(tab.id, { database: db || null });
-      if (!db) return;
-      void runSql(isRedis ? `SELECT ${db}` : `USE \`${db}\``, 1, null);
+      const nextDb = db || null;
+      updateConsole(tab.id, { database: nextDb });
+      if (useConnectionsStore.getState().runtime[tab.connectionId]?.status === "connected") {
+        // Recreate the tab's dedicated session on the next query so every engine applies the new database/schema cleanly.
+        void api.closeSession(tab.connectionId, tab.sessionId).catch(() => undefined);
+      }
     },
-    [tab.id, updateConsole, runSql, isRedis],
+    [tab.id, tab.connectionId, tab.sessionId, updateConsole],
   );
 
   const handleFixError = useCallback(
@@ -420,7 +503,8 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
         <select
           value={tab.database ?? ""}
           onChange={(e) => handleDatabaseChange(e.target.value)}
-          title="Current database"
+          disabled={dialectFor(kind).fileBased}
+          title={dialectFor(kind).fileBased ? "File-based connection" : "Current database"}
         >
           <option value="">(no database)</option>
           {(databases ?? []).map((d) => (
@@ -439,6 +523,23 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabModel; active: bool
           onOpenChat={() => useSettingsStore.getState().setAiChatOpen(true)}
           optimizing={aiChatActions.optimizing}
         />
+        <div className="sep" />
+        <button
+          type="button"
+          className="outline"
+          onClick={() => dispatchCommand("openSqlFile")}
+          title={actionTitle("openSqlFile", "Open SQL file")}
+        >
+          Open
+        </button>
+        <button
+          type="button"
+          className="outline"
+          onClick={() => void handleSaveFile()}
+          title={actionTitle("saveSqlFile", "Save SQL file")}
+        >
+          Save
+        </button>
         <div className="spacer" />
         <div className="status">
           {running && <span className="spinner" />}

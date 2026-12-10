@@ -12,6 +12,10 @@ export type AppAction =
   | "cancelQuery"
   | "newConsole"
   | "newConnection"
+  | "openSqlFile"
+  | "saveSqlFile"
+  | "reopenClosedTab"
+  | "openHistory"
   | "refresh"
   | "submitChanges"
   | "revertChanges"
@@ -69,6 +73,18 @@ export const KEYMAP: Record<AppAction, ActionSpec> = {
     other: [sc("KeyQ", { ctrl: true, shift: true }), sc("KeyN", { ctrl: true, shift: true })],
   },
   newConnection: { label: "New connection", mac: [], other: [] },
+  openSqlFile: { label: "Open SQL file", mac: [sc("KeyO", { meta: true })], other: [sc("KeyO", { ctrl: true })] },
+  saveSqlFile: { label: "Save SQL file", mac: [sc("KeyS", { meta: true })], other: [sc("KeyS", { ctrl: true })] },
+  reopenClosedTab: {
+    label: "Reopen closed tab",
+    mac: [sc("KeyT", { meta: true, shift: true })],
+    other: [sc("KeyT", { ctrl: true, shift: true })],
+  },
+  openHistory: {
+    label: "Query history",
+    mac: [sc("KeyE", { meta: true, alt: true })],
+    other: [sc("KeyE", { ctrl: true, alt: true })],
+  },
   refresh: { label: "Refresh", mac: [sc("KeyR", { meta: true })], other: [sc("F5", { ctrl: true })] },
   submitChanges: { label: "Submit changes", mac: [sc("Enter", { meta: true })], other: [sc("Enter", { ctrl: true })] },
   revertChanges: {

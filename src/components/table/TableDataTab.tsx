@@ -5,22 +5,25 @@ import type { CellValue, ColumnMeta } from "../../api/types";
 import { ChangeTracker, countChanges } from "../../lib/changeTracker";
 import { registerCommand } from "../../lib/commandBus";
 import { dialectFor } from "../../lib/dialect";
+import { computeSelectionStats, formatSelectionStats } from "../../lib/gridStats";
 import { newId } from "../../lib/ids";
 import { type AppAction, actionTitle, detectPlatform, gridActionsForEvent, shortcutLabel } from "../../lib/keymap";
 import { buildSelect, type OrderBySpec, qualify, sqlLiteral } from "../../lib/sqlBuilder";
 import { selectConnectionKind, useConnectionsStore } from "../../store/connectionsStore";
 import { useExplorerStore } from "../../store/explorerStore";
 import { selectResolvedTheme, useSettingsStore } from "../../store/settingsStore";
-import type { TableDataTab as TableDataTabModel } from "../../store/tabsStore";
+import { type TableDataTab as TableDataTabModel, useTabsStore } from "../../store/tabsStore";
 import { toast } from "../../store/toastStore";
 import { SqlEditor } from "../editor/SqlEditor";
 import { DataGrid, type GridMenuItem } from "../grid/DataGrid";
+import { ExportMenu } from "../grid/ExportMenu";
 import type { GridCellPos, GridRange } from "../grid/useGridSelection";
 import { WhereInput } from "./WhereInput";
 
 /** Table data: pagination, WHERE filter, sorting, editing with deferred commit. */
 export function TableDataTab({ tab, active }: { tab: TableDataTabModel; active: boolean }) {
   const connect = useConnectionsStore((s) => s.connect);
+  const setTabDirty = useTabsStore((s) => s.setTabDirty);
   const kind = useConnectionsStore(selectConnectionKind(tab.connectionId));
   const loadColumns = useExplorerStore((s) => s.loadColumns);
   const pageSize = useSettingsStore((s) => s.maxRows);
@@ -165,6 +168,16 @@ export function TableDataTab({ tab, active }: { tab: TableDataTabModel; active: 
   const editable = (pkColumns?.length ?? 0) > 0 && dialectFor(kind).supportsEditing;
   const changeCount = tracker ? countChanges(tracker, tracker.rows.length, resultColumns.length) : 0;
 
+  useEffect(() => {
+    setTabDirty(tab.id, !!tracker?.hasChanges);
+    return () => setTabDirty(tab.id, false);
+  }, [tab.id, tracker, setTabDirty]);
+
+  const confirmDiscardChanges = useCallback((): boolean => {
+    if (!tracker?.hasChanges) return true;
+    return window.confirm("You have unsaved changes. Discard them?");
+  }, [tracker]);
+
   const sort = useMemo(() => {
     if (orderBy.length === 0) return null;
     const idx = resultColumns.findIndex((c) => c.name === orderBy[0].column);
@@ -172,18 +185,25 @@ export function TableDataTab({ tab, active }: { tab: TableDataTabModel; active: 
   }, [orderBy, resultColumns]);
 
   const handleSort = useCallback(
-    (colIndex: number) => {
+    (colIndex: number, multi = false) => {
       const name = resultColumns[colIndex]?.name;
-      if (!name) return;
+      if (!name || !confirmDiscardChanges()) return;
       setOrderBy((prev) => {
-        const cur = prev[0];
-        if (!cur || cur.column !== name) return [{ column: name, dir: "asc" }];
-        if (cur.dir === "asc") return [{ column: name, dir: "desc" }];
-        return [];
+        if (!multi) {
+          const cur = prev.length === 1 ? prev[0] : undefined;
+          if (!cur || cur.column !== name) return [{ column: name, dir: "asc" }];
+          if (cur.dir === "asc") return [{ column: name, dir: "desc" }];
+          return [];
+        }
+        const existingIdx = prev.findIndex((o) => o.column === name);
+        if (existingIdx === -1) return [...prev, { column: name, dir: "asc" }];
+        const cur = prev[existingIdx];
+        if (cur.dir === "asc") return prev.map((o, i) => (i === existingIdx ? { ...o, dir: "desc" } : o));
+        return prev.filter((_, i) => i !== existingIdx);
       });
       setPage(0);
     },
-    [resultColumns],
+    [resultColumns, confirmDiscardChanges],
   );
 
   const handleEditCell = useCallback(
@@ -283,7 +303,29 @@ export function TableDataTab({ tab, active }: { tab: TableDataTabModel; active: 
       const restoring = rowIndices.every((r) => tracker.isDeleted(r));
       const n = rowIndices.length;
       const noun = n === 1 ? "row" : `${n} rows`;
-      return [{ label: restoring ? `Restore ${noun}` : `Delete ${noun}`, action: () => toggleDeleteRows(rowIndices) }];
+      const items: GridMenuItem[] = [
+        { label: restoring ? `Restore ${noun}` : `Delete ${noun}`, action: () => toggleDeleteRows(rowIndices) },
+      ];
+      const modifiedCells: { r: number; c: number }[] = [];
+      for (let r = range.minRow; r <= range.maxRow; r++) {
+        for (let c = range.minCol; c <= range.maxCol; c++) {
+          if (tracker.isModified(r, c)) modifiedCells.push({ r, c });
+        }
+      }
+      if (modifiedCells.length > 0) {
+        items.push({
+          label: modifiedCells.length === 1 ? "Revert cell" : `Revert ${modifiedCells.length} cells`,
+          action: () => {
+            setTracker((prev) => {
+              if (!prev) return prev;
+              let next = prev;
+              for (const cell of modifiedCells) next = next.revertCell(cell.r, cell.c);
+              return next;
+            });
+          },
+        });
+      }
+      return items;
     },
     [editable, tracker, toggleDeleteRows],
   );
@@ -316,7 +358,13 @@ export function TableDataTab({ tab, active }: { tab: TableDataTabModel; active: 
   const rangeEnd = page * pageSize + rows.length;
   const canNext = totalCount !== null ? rangeEnd < totalCount : rows.length === pageSize;
 
-  const reload = useCallback(() => setReloadToken((t) => t + 1), []);
+  const reload = useCallback(
+    (force = false) => {
+      if (!force && !confirmDiscardChanges()) return;
+      setReloadToken((t) => t + 1);
+    },
+    [confirmDiscardChanges],
+  );
 
   /** Runs a keymap action against this tab; returns false when it does not apply. */
   const runAction = useCallback(
@@ -342,11 +390,11 @@ export function TableDataTab({ tab, active }: { tab: TableDataTabModel; active: 
           reload();
           return true;
         case "nextPage":
-          if (!canNext) return false;
+          if (!canNext || !confirmDiscardChanges()) return false;
           setPage((p) => p + 1);
           return true;
         case "prevPage":
-          if (page === 0) return false;
+          if (page === 0 || !confirmDiscardChanges()) return false;
           setPage((p) => Math.max(0, p - 1));
           return true;
         default:
@@ -362,6 +410,7 @@ export function TableDataTab({ tab, active }: { tab: TableDataTabModel; active: 
       selectedRows,
       handleToggleDeleteSelected,
       reload,
+      confirmDiscardChanges,
       canNext,
       page,
     ],
@@ -420,16 +469,30 @@ export function TableDataTab({ tab, active }: { tab: TableDataTabModel; active: 
     }
   }, [tracker, tab.database, tab.table, kind]);
 
+  const selectionSummary = useMemo(
+    () =>
+      formatSelectionStats(
+        computeSelectionStats(selectedRange, (r, c) => (tracker ? tracker.getValue(r, c) : (rows[r]?.[c] ?? null))),
+      ),
+    [selectedRange, tracker, rows],
+  );
+
+  const exportFullSql = useMemo(
+    () => buildSelect({ database: tab.database, table: tab.table, kind, where: whereApplied, orderBy }),
+    [tab.database, tab.table, kind, whereApplied, orderBy],
+  );
+
   return (
     <div className="table-data-tab" style={{ display: active ? "flex" : "none" }}>
       <div className="table-toolbar">
-        <button type="button" className="icon" onClick={reload} title={actionTitle("refresh", "Reload page")}>
+        <button type="button" className="icon" onClick={() => reload()} title={actionTitle("refresh", "Reload page")}>
           ↻
         </button>
         <WhereInput
           value={whereInput}
           onChange={setWhereInput}
           onApply={() => {
+            if (!confirmDiscardChanges()) return;
             setWhereApplied(whereInput);
             setPage(0);
           }}
@@ -439,7 +502,14 @@ export function TableDataTab({ tab, active }: { tab: TableDataTabModel; active: 
         {orderBy.map((o) => (
           <span key={o.column} className="order-chip">
             {o.column} {o.dir === "asc" ? "▲" : "▼"}
-            <span className="close" onClick={() => setOrderBy([])}>
+            <span
+              className="close"
+              onClick={() => {
+                if (!confirmDiscardChanges()) return;
+                setOrderBy((prev) => prev.filter((item) => item.column !== o.column));
+                setPage(0);
+              }}
+            >
               ✕
             </span>
           </span>
@@ -530,7 +600,9 @@ export function TableDataTab({ tab, active }: { tab: TableDataTabModel; active: 
           type="button"
           className="icon"
           disabled={page === 0}
-          onClick={() => setPage((p) => Math.max(0, p - 1))}
+          onClick={() => {
+            if (confirmDiscardChanges()) setPage((p) => Math.max(0, p - 1));
+          }}
           title={actionTitle("prevPage")}
         >
           ◀
@@ -542,12 +614,29 @@ export function TableDataTab({ tab, active }: { tab: TableDataTabModel; active: 
           type="button"
           className="icon"
           disabled={!canNext}
-          onClick={() => setPage((p) => p + 1)}
+          onClick={() => {
+            if (confirmDiscardChanges()) setPage((p) => p + 1);
+          }}
           title={actionTitle("nextPage")}
         >
           ▶
         </button>
         {loading && <span className="muted">Loading…</span>}
+        {selectionSummary && <span className="muted">{selectionSummary}</span>}
+        <div className="spacer" />
+        <ExportMenu
+          columns={resultColumns}
+          rows={tracker ? tracker.rows : rows}
+          kind={kind}
+          database={tab.database}
+          table={tab.table}
+          fileBaseName={tab.table}
+          fullResult={
+            totalCount === null || totalCount > rows.length
+              ? { connectionId: tab.connectionId, sessionId: tab.sessionId, database: tab.database, sql: exportFullSql }
+              : undefined
+          }
+        />
       </div>
     </div>
   );

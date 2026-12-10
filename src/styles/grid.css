@@ -403,3 +403,24 @@
   text-align: center;
   white-space: nowrap;
 }
+
+.grid-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.grid-search-bar input {
+  width: 220px;
+}
+.grid-cell.cell-search-match {
+  background: rgba(230, 162, 60, 0.22);
+}
+.grid-cell.cell-search-current {
+  background: rgba(230, 162, 60, 0.45);
+  outline: 2px solid var(--warning);
+  outline-offset: -2px;
+}

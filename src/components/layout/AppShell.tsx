@@ -5,6 +5,7 @@ import { ChatPanel } from "../ai/ChatPanel";
 import { Toasts } from "../common/Toasts";
 import { ConnectionDialog } from "../connections/ConnectionDialog";
 import { ExplorerPanel } from "../explorer/ExplorerPanel";
+import { HistoryDialog } from "../history/HistoryDialog";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import { StatusBar } from "./StatusBar";
 import { TabContent } from "./TabContent";
@@ -16,6 +17,10 @@ import { useAppCommands } from "./useAppCommands";
 export function AppShell() {
   const dialog = useConnectionsStore((s) => s.dialog);
   const settingsOpen = useSettingsStore((s) => s.dialogOpen);
+  const historyOpen = useSettingsStore((s) => s.historyOpen);
+  const explorerOpen = useSettingsStore((s) => s.explorerOpen);
+  const explorerWidth = useSettingsStore((s) => s.explorerWidth);
+  const setExplorerWidth = useSettingsStore((s) => s.setExplorerWidth);
   const aiChatOpen = useSettingsStore((s) => s.aiChatOpen);
   const aiChatWidth = useSettingsStore((s) => s.aiChatWidth);
   const setAiChatWidth = useSettingsStore((s) => s.setAiChatWidth);
@@ -28,15 +33,19 @@ export function AppShell() {
           orientation="horizontal"
           id="main-layout"
           onLayoutChanged={(layout, meta) => {
-            if (meta.isUserInteraction && typeof layout["ai-chat"] === "number") {
-              setAiChatWidth(layout["ai-chat"]);
-            }
+            if (!meta.isUserInteraction) return;
+            if (typeof layout.explorer === "number") setExplorerWidth(layout.explorer);
+            if (typeof layout["ai-chat"] === "number") setAiChatWidth(layout["ai-chat"]);
           }}
         >
-          <Panel id="explorer" defaultSize="22%" minSize="12%" maxSize="50%">
-            <ExplorerPanel />
-          </Panel>
-          <Separator className="resize-handle vertical" />
+          {explorerOpen && (
+            <>
+              <Panel id="explorer" defaultSize={`${explorerWidth}%`} minSize="12%" maxSize="50%">
+                <ExplorerPanel />
+              </Panel>
+              <Separator className="resize-handle vertical" />
+            </>
+          )}
           <Panel id="tabs" minSize="30%">
             <div className="tab-content" style={{ height: "100%" }}>
               <TabsBar />
@@ -56,6 +65,7 @@ export function AppShell() {
       <StatusBar />
       {dialog !== null && <ConnectionDialog />}
       {settingsOpen && <SettingsDialog />}
+      {historyOpen && <HistoryDialog />}
       <Toasts />
     </div>
   );
